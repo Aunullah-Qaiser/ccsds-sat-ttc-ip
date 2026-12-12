@@ -333,7 +333,7 @@ def main():
     post_fec_fer = (total_trials_failed / (total_trials_passed + total_trials_failed)) if (total_trials_passed + total_trials_failed) > 0 else 0.0
 
     report_data = {
-        "version": "v2.39.0",
+        "version": "v2.43.3",
         "testbench": TB_TOP,
         "threads": num_workers,
         "mc_iters_per_config": args.mc_iters,

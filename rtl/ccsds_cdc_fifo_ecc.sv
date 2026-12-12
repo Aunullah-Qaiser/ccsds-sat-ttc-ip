@@ -238,7 +238,7 @@ module ccsds_cdc_fifo_ecc
     end else begin
       rd_gray_sync1_wr_q <= rd_gray_q;
       rd_gray_sync2_wr_q <= rd_gray_sync1_wr_q;
-      rd_bin_sync2_wr_q  <= gray2bin(rd_gray_sync1_wr_q);
+      rd_bin_sync2_wr_q  <= gray2bin(rd_gray_sync2_wr_q);
 
       if (wr_fire && s_axis_tlast) begin
         frame_end_ptr_q <= wr_spec_ptr_q + {{ADDR_W{1'b0}}, 1'b1};
@@ -337,7 +337,7 @@ module ccsds_cdc_fifo_ecc
     end else begin
       wr_gray_sync1_rd_q <= wr_eff_gray_q;
       wr_gray_sync2_rd_q <= wr_gray_sync1_rd_q;
-      wr_bin_sync2_rd_q  <= gray2bin(wr_gray_sync1_rd_q);
+      wr_bin_sync2_rd_q  <= gray2bin(wr_gray_sync2_rd_q);
 
       if (seu_inject_en) begin
         seu_valid_q <= 1'b1;

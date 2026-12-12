@@ -212,12 +212,12 @@ module ccsds_tm_aos_uslp_framer
                 ph.pcid          = 1'b0;
                 ph.port_id       = s_axis_tfdf_vcid;
                 ph.src_dst_id    = 1'b0;
-                ph.frame_len     = tfdf_byte_len_cfg + 11'd5 - 11'd1;
+                ph.frame_len     = tfdf_byte_len_cfg + 11'd5 + (ocf_en_cfg ? 11'd4 : 11'd0) - 11'd1;
                 ph.frame_seq_num = vc_cnt_q[s_axis_tfdf_vcid][7:0];
                 built_hdr        = {40'(ph), 88'd0};
                 built_len        = 5'd5;
                 built_crc32      = 1'b1;
-                built_ocf        = 1'b0;
+                built_ocf        = ocf_en_cfg;
               end else if (proto_mode_cfg == PROTO_USLP) begin
                 ccsds_uslp_trunc_hdr_t uh;
                 uh.tfvn           = 4'b1100;
@@ -336,7 +336,7 @@ module ccsds_tm_aos_uslp_framer
           ocf_shift_q         <= {ocf_shift_q[23:0], 8'h00};
           if (sub_idx_q == 5'd3) begin
             sub_idx_q <= 5'd0;
-            if (fecf_en_cfg) begin
+            if (fecf_en_cfg || (proto_mode_cfg == PROTO_PROX1)) begin
               state_q <= FRAMER_SEND_FECF;
             end else begin
               m_axis_frame_tlast <= 1'b1;

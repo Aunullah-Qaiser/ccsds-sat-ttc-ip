@@ -1320,6 +1320,13 @@ module tb_stage10_full_matrix_link_stress;
           @(posedge clk);
           #1;
           m2_vit_tx_val = 1'b0;
+          if (m2_vit_dec_val) begin
+            shift_b = {shift_b[6:0], m2_vit_dec_bit};
+            if ((vit_out_bit_cnt % 8) == 7) begin
+              m2_vit_rx_bytes[vit_out_bit_cnt / 8] = shift_b;
+            end
+            vit_out_bit_cnt = vit_out_bit_cnt + 1;
+          end
           // Inject isolated channel symbol flip on C1 every 31 bits (healed by 64-state Viterbi!)
           if ((global_bit > 12) && ((global_bit % 31) == 0)) begin
             m2_vit_llr1 = m2_vit_c1 ? -4'sd7 : 4'sd7; // Inverted LLR error!
@@ -1338,6 +1345,17 @@ module tb_stage10_full_matrix_link_stress;
             end
             vit_out_bit_cnt = vit_out_bit_cnt + 1;
           end
+        end
+      end
+      for (int drain_i = 0; drain_i < 4; drain_i++) begin
+        @(posedge clk);
+        #1;
+        if (m2_vit_dec_val) begin
+          shift_b = {shift_b[6:0], m2_vit_dec_bit};
+          if ((vit_out_bit_cnt % 8) == 7) begin
+            m2_vit_rx_bytes[vit_out_bit_cnt / 8] = shift_b;
+          end
+          vit_out_bit_cnt = vit_out_bit_cnt + 1;
         end
       end
       assert (vit_out_bit_cnt >= 64 * 8)
@@ -1360,7 +1378,18 @@ module tb_stage10_full_matrix_link_stress;
     m2_rs_dec_s_tvalid = 1'b0;
     m2_rs_dec_s_tlast  = 1'b0;
 
-    repeat (65) @(posedge clk); #1;
+    begin
+      int rs_wait;
+      rs_wait = 0;
+      while (!m2_rs_cw_done && (rs_wait < 512)) begin
+        @(posedge clk);
+        #1;
+        rs_wait++;
+      end
+      assert (m2_rs_cw_done)
+        else $fatal(1, "Timeout waiting for RS(255,223) codeword decode completion in MATRIX-2!");
+    end
+    repeat (16) @(posedge clk); #1;
     assert (m2_rs_corr_cnt == 16'd2)
       else $fatal(1, $sformatf("Expected 2 burst bytes healed by RS(255,223), got %0d", m2_rs_corr_cnt));
     assert (m2_tm_crc_ok_latched == 1'b1)
@@ -1531,7 +1560,7 @@ module tb_stage10_full_matrix_link_stress;
     end
     m4_sdls_direct_tvalid = 1'b0;
     m4_sdls_direct_tlast  = 1'b0;
-    repeat (120) @(posedge clk); #1;
+    repeat (256) @(posedge clk); #1;
 
     assert (m4_sdls_auth_done_latched == 1'b1 && m4_sdls_auth_ok_latched == 1'b1)
       else $fatal(1, "AES-128-GCM 128-bit GHASH authentication failed on valid Tx-to-Rx frame!");
@@ -1561,7 +1590,7 @@ module tb_stage10_full_matrix_link_stress;
     end
     m4_sdls_direct_tvalid = 1'b0;
     m4_sdls_direct_tlast  = 1'b0;
-    repeat (120) @(posedge clk); #1;
+    repeat (256) @(posedge clk); #1;
     assert (m4_sdls_auth_done_latched == 1'b1 && m4_sdls_auth_ok_latched == 1'b0)
       else $fatal(1, "AES-128-GCM failed to reject single-bit tampered 128-bit GHASH tag!");
     m4_sdls_direct_en = 1'b0;

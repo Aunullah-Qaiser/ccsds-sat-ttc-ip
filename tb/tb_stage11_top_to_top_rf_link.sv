@@ -803,7 +803,7 @@ module tb_stage11_top_to_top_rf_link;
       int          base480_idx, ext12_idx;
       int          wf_idx, band_idx, ul_idx, dl_idx, ul_fec_idx, dl_proto_idx, sdls_idx;
       int          ul_len, dl_len, ul_tfdf_len, dl_tfdf_len, tc_frm_bytes, dl_hdr_trl_bytes;
-      int          num_ul_cbs, exp_ul_iq, exp_dl_cadu, exp_dl_iq;
+      int          num_ul_cbs, exp_ul_iq, exp_dl_cadu, exp_dl_iq, iq_per_byte;
       logic [1:0]  cfg_kaband;
       logic [2:0]  cfg_dl_proto;
       logic        cfg_obt_en, cfg_aos_fhec_en, cfg_tm_rand;
@@ -864,12 +864,13 @@ module tb_stage11_top_to_top_rf_link;
 
       ul_tfdf_len  = ul_len + (cfg_sdls_en ? 7 : 0);
       tc_frm_bytes = ul_tfdf_len + 8; // 5B TC Hdr + 1B Seg Hdr + TFDF + 2B CRC16
+      iq_per_byte = ((cfg_mod_mode == 2'd1) || (cfg_mod_mode == 2'd2)) ? 4 : 8;
       if (ul_fec_idx == 0) begin
         num_ul_cbs = (tc_frm_bytes + 6) / 7;
-        exp_ul_iq  = (16 + num_ul_cbs * 8) * 8;
+        exp_ul_iq  = (16 + num_ul_cbs * 8) * iq_per_byte;
       end else begin
         num_ul_cbs = (tc_frm_bytes + 7) / 8;
-        exp_ul_iq  = (22 + num_ul_cbs * 16) * 8;
+        exp_ul_iq  = (22 + num_ul_cbs * 16) * iq_per_byte;
       end
 
       dl_tfdf_len = dl_len + (cfg_sdls_en ? 7 : 0);
@@ -883,7 +884,7 @@ module tb_stage11_top_to_top_rf_link;
 
       cfg_rs_q    = 8'(223 - (dl_hdr_trl_bytes + dl_tfdf_len));
       exp_dl_cadu = 36 + dl_hdr_trl_bytes + dl_tfdf_len; // 4B ASM + Frame + 32B RS Parity
-      exp_dl_iq   = exp_dl_cadu * 8;
+      exp_dl_iq   = exp_dl_cadu * iq_per_byte;
 
       cfg_trials_passed = 0;
       cfg_trials_failed = 0;
@@ -948,8 +949,13 @@ module tb_stage11_top_to_top_rf_link;
           1: begin // P1_OAT_AWGN_FEC: Isolated Low-SNR Gaussian AWGN & Active FEC Error Correction
             ul_awgn_sigma = 8'd24 + 8'((cfg_idx + trial_idx) % 9);
             dl_awgn_sigma = 8'd24 + 8'((cfg_idx + trial_idx) % 9);
-            ul_burst_mask = 8'hA5;
-            ul_burst_samp = (ul_fec_idx == 1) ? 16'd120 : ((cfg_line_code == 2'd1) ? 16'd111 : 16'd112);
+            if ((cfg_mod_mode == 2'd1) || (cfg_mod_mode == 2'd2)) begin
+              ul_burst_mask = (ul_fec_idx == 0) ? 8'hA1 : 8'hA5;
+              ul_burst_samp = (ul_fec_idx == 1) ? 16'd60 : ((cfg_line_code == 2'd1) ? 16'd55 : 16'd56);
+            end else begin
+              ul_burst_mask = 8'hA5;
+              ul_burst_samp = (ul_fec_idx == 1) ? 16'd120 : ((cfg_line_code == 2'd1) ? 16'd111 : 16'd112);
+            end
             dl_burst_mask = 8'hA5;
             dl_burst_samp = 16'd120 + 16'((cfg_idx % 4) * 8);
           end
@@ -1012,9 +1018,14 @@ module tb_stage11_top_to_top_rf_link;
             ul_dc_q            = -8'sd4;
             dl_dc_i            = -8'sd4;
             dl_dc_q            = 8'sd5;
-            ul_burst_mask      = 8'hA5;
-            ul_burst_samp      = (ul_fec_idx == 1) ? 16'd120 :
+            if ((cfg_mod_mode == 2'd1) || (cfg_mod_mode == 2'd2)) begin
+              ul_burst_mask    = (ul_fec_idx == 0) ? 8'hA1 : 8'hA5;
+              ul_burst_samp    = (ul_fec_idx == 1) ? 16'd60 : ((cfg_line_code == 2'd1) ? 16'd55 : 16'd56);
+            end else begin
+              ul_burst_mask    = 8'hA5;
+              ul_burst_samp    = (ul_fec_idx == 1) ? 16'd120 :
                                  ((cfg_line_code == 2'd1) ? 16'd111 : 16'd112);
+            end
             dl_burst_mask      = 8'hA5;
             dl_burst_samp      = 16'd120 + 16'((trial_idx % 4) * 8);
           end

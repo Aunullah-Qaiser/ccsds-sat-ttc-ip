@@ -333,3 +333,12 @@ void ccsds_ttc_hal_clear_error_telemetry(const ccsds_ttc_dev_t *dev,
         ccsds_ttc_hal_reg_write(dev, CCSDS_REG_FAULT_ERR_CNTS, w1c_fault);
     }
 }
+
+void ccsds_ttc_hal_set_preambles(const ccsds_ttc_dev_t *dev, uint8_t ul_octets, uint8_t dl_octets)
+{
+    if (dev == NULL || dev->base_addr == NULL) {
+        return;
+    }
+    uint32_t val = ((uint32_t)dl_octets << 8U) | (uint32_t)ul_octets;
+    ccsds_ttc_hal_reg_write(dev, CCSDS_REG_PREAMBLE_CFG, val);
+}

@@ -65,6 +65,11 @@ extern "C" {
 #define CCSDS_REG_SDLS_SA_CTRL       0x48U /**< RW: [15:0]=TX_DEFAULT_SPI, [21:16]=SA_WR_ADDR, [31]=SA_WR_EN */
 #define CCSDS_REG_SDLS_SA_SPI        0x4CU /**< RW: [15:0]=SA_WR_SPI */
 #define CCSDS_REG_SDLS_SA_SEQ        0x50U /**< RW: [31:0]=SA_WR_SEQ_LOW */
+#define CCSDS_REG_LINK_DEBUG_MON     0x58U /**< RO: Live Link-Layer Debug Telemetry */
+#define CCSDS_REG_PREAMBLE_CFG       0x54U /**< RW: [7:0]=UL_PREAMBLE_OCTETS, [15:8]=DL_PREAMBLE_OCTETS */
+#define CCSDS_REG_RX_FREQ_INIT_CFG   0x5CU /**< RW: [15:0]=Signed Q16 RX NCO Frequency Seed (v2.42.3) */
+#define CCSDS_REG_RS_EDAC_MON        0x60U /**< RO: [15:0]=EGSE RS Corr Cnt, [16]=CarrierLock, [17]=SymbolLock */
+#define CCSDS_REG_RX_FREQ_EST_MON    0x64U /**< RO: [15:0]=Signed Q16 Latched RX NCO CFO Estimate (22.89 Hz/LSB) */
 
 /* Legacy macro aliases for source compatibility */
 #define CCSDS_REG_VERSION_ID         CCSDS_REG_CORE_ID_VER
@@ -215,6 +220,7 @@ void     ccsds_ttc_hal_clear_error_telemetry(const ccsds_ttc_dev_t *dev,
                                              bool clr_uncorr,
                                              bool clr_sdls);
 
+void     ccsds_ttc_hal_set_preambles(const ccsds_ttc_dev_t *dev, uint8_t ul_octets, uint8_t dl_octets);
 uint32_t ccsds_ttc_hal_reg_read(const ccsds_ttc_dev_t *dev, uint32_t reg_offset);
 void     ccsds_ttc_hal_reg_write(const ccsds_ttc_dev_t *dev, uint32_t reg_offset, uint32_t val);
 

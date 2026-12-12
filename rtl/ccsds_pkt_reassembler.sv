@@ -183,14 +183,18 @@ module ccsds_pkt_reassembler
             end
 
             REASM_DATA_BODY: begin
+              logic frame_end_abort;
+              frame_end_abort = (!fhp_resync_en) && s_axis_tlast && (rem_body_bytes_q != 16'd0);
               if (!is_idle_apid_q) begin
                 m_axis_pkt_tdata  <= s_axis_tdata;
                 m_axis_pkt_tvalid <= 1'b1;
-                m_axis_pkt_tlast  <= (rem_body_bytes_q == 16'd0);
+                m_axis_pkt_tlast  <= (rem_body_bytes_q == 16'd0) || frame_end_abort;
               end
-              if (rem_body_bytes_q == 16'd0) begin
-                pkt_completed_pulse     <= !is_idle_apid_q;
+              if ((rem_body_bytes_q == 16'd0) || frame_end_abort) begin
+                pkt_completed_pulse     <= !is_idle_apid_q && !frame_end_abort;
                 idle_pkt_stripped_pulse <= is_idle_apid_q;
+                pkt_len_err_pulse       <= frame_end_abort;
+                rem_body_bytes_q        <= 16'd0;
                 state_q                 <= REASM_COLLECT_HDR;
               end else begin
                 rem_body_bytes_q <= rem_body_bytes_q - 16'd1;

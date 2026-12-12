@@ -62,6 +62,11 @@ module ccsds_axi_lite_csr
   input  logic        sdls_mac_err_pulse,
   input  ccsds_clcw_t latest_clcw_in,
   input  ccsds_plcw_t latest_plcw_in,
+  input  logic [31:0] link_debug_mon_in = 32'd0,
+  input  logic [15:0] rs_corr_cnt_in    = 16'd0,
+  input  logic        phy_carrier_lock_in = 1'b0,
+  input  logic        phy_symbol_lock_in  = 1'b0,
+  input  logic signed [15:0] rx_freq_est_in = 16'sd0,
 
   // Decoded TMR-Voted Runtime Configuration Outputs
   output logic [9:0]  spacecraft_id_cfg,
@@ -86,6 +91,9 @@ module ccsds_axi_lite_csr
   output logic [3:0]  rs_interleave_i_cfg,
   output logic [7:0]  rs_virt_fill_q_cfg,
   output logic [10:0] tfdf_byte_len_cfg,
+  output logic [7:0]  ul_preamble_octets_cfg,
+  output logic [7:0]  dl_preamble_octets_cfg,
+  output logic signed [15:0] rx_freq_init_cfg,
 
   // Runtime SDLS 256-Bit Master Key & Security Association (SA) Provisioning Outputs
   output logic [15:0]  tx_default_spi_cfg,
@@ -140,6 +148,9 @@ module ccsds_axi_lite_csr
     256'h00010203_04050607_08090A0B_0C0D0E0F_10111213_14151617_18191A1B_1C1D1E1F;
 
   logic [31:0] sdls_key_reg_q [0:7];
+  logic [7:0]  ul_preamble_octets_q;
+  logic [7:0]  dl_preamble_octets_q;
+  logic signed [15:0] rx_freq_init_q;
   logic [15:0] tx_default_spi_q;
   logic [5:0]  sa_wr_addr_q;
   logic        sa_wr_en_q;
@@ -187,6 +198,9 @@ module ccsds_axi_lite_csr
 
     window_half_w_cfg      = voted_cop1_tfdf[7:0];
     tfdf_byte_len_cfg      = voted_cop1_tfdf[18:8];
+    ul_preamble_octets_cfg = ul_preamble_octets_q;
+    dl_preamble_octets_cfg = dl_preamble_octets_q;
+    rx_freq_init_cfg       = rx_freq_init_q;
 
     tx_default_spi_cfg     = tx_default_spi_q;
     master_key_cfg         = {
@@ -220,6 +234,9 @@ module ccsds_axi_lite_csr
       for (int k = 0; k < 8; k++) begin
         sdls_key_reg_q[k]         <= RESET_SDLS_MASTER_KEY[k*32 +: 32];
       end
+      ul_preamble_octets_q        <= 8'd4;
+      dl_preamble_octets_q        <= 8'd0;
+      rx_freq_init_q              <= 16'sd0;
       tx_default_spi_q            <= 16'h0001;
       sa_wr_addr_q                <= 6'd1;
       sa_wr_en_q                  <= 1'b0;
@@ -358,6 +375,11 @@ module ccsds_axi_lite_csr
           end
           6'h13: sa_wr_spi_q     <= s_axi_wdata[15:0]; // 0x4C REG_SDLS_SA_SPI
           6'h14: sa_wr_seq_low_q <= s_axi_wdata;       // 0x50 REG_SDLS_SA_SEQ
+          6'h15: begin                                // 0x54 REG_PREAMBLE_CFG
+            ul_preamble_octets_q <= s_axi_wdata[7:0];
+            dl_preamble_octets_q <= s_axi_wdata[15:8];
+          end
+          6'h17: rx_freq_init_q <= $signed(s_axi_wdata[15:0]); // 0x5C REG_RX_FREQ_INIT_CFG
           default: ;
         endcase
       end else if (s_axi_bvalid && s_axi_bready) begin
@@ -391,6 +413,11 @@ module ccsds_axi_lite_csr
           6'h12: s_axi_rdata <= {10'd0, sa_wr_addr_q, tx_default_spi_q};
           6'h13: s_axi_rdata <= {16'd0, sa_wr_spi_q};
           6'h14: s_axi_rdata <= sa_wr_seq_low_q;
+          6'h15: s_axi_rdata <= {16'd0, dl_preamble_octets_q, ul_preamble_octets_q};
+          6'h16: s_axi_rdata <= link_debug_mon_in;
+          6'h17: s_axi_rdata <= {{16{rx_freq_init_q[15]}}, rx_freq_init_q};
+          6'h18: s_axi_rdata <= {14'd0, phy_symbol_lock_in, phy_carrier_lock_in, rs_corr_cnt_in};
+          6'h19: s_axi_rdata <= {{16{rx_freq_est_in[15]}}, rx_freq_est_in};
           default: s_axi_rdata <= 32'd0;
         endcase
       end else if (s_axi_rvalid && s_axi_rready) begin

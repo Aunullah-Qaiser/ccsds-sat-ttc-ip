@@ -113,6 +113,11 @@ module ccsds_conv_viterbi_codec
   logic [9:0]                 pm_q        [0:63];
   logic [TRACEBACK_DEPTH-1:0] path_hist_q [0:63];
   logic [5:0]                 fill_cnt_q;
+  logic                       tb_eval_q;
+  logic [9:0]                 l3_pm_q     [0:7];
+  logic [7:0]                 l3_bit_q;
+  logic                       tb_eval_s2_q;
+  logic                       c2_invert_en_q;
 
   function automatic logic [9:0] branch_dist(
     input logic signed [3:0] llr1,
@@ -133,19 +138,19 @@ module ccsds_conv_viterbi_codec
   logic [9:0]                 nxt_pm        [0:63];
   logic [TRACEBACK_DEPTH-1:0] nxt_path_hist [0:63];
   logic [9:0]                 l1_pm  [0:31];
-  logic [5:0]                 l1_idx [0:31];
+  logic [31:0]                l1_bit;
   logic [9:0]                 l2_pm  [0:15];
-  logic [5:0]                 l2_idx [0:15];
+  logic [15:0]                l2_bit;
   logic [9:0]                 l3_pm  [0:7];
-  logic [5:0]                 l3_idx [0:7];
+  logic [7:0]                 l3_bit;
   logic [9:0]                 l4_pm  [0:3];
-  logic [5:0]                 l4_idx [0:3];
+  logic [3:0]                 l4_bit;
   logic [9:0]                 l5_pm  [0:1];
-  logic [5:0]                 l5_idx [0:1];
-  logic [5:0]                 best_state;
+  logic [1:0]                 l5_bit;
+  logic                       best_bit;
 
   always_comb begin
-    llr2_eff = c2_invert_en ? (-rx_sym_c2_llr_in) : rx_sym_c2_llr_in;
+    llr2_eff = c2_invert_en_q ? (-rx_sym_c2_llr_in) : rx_sym_c2_llr_in;
 
     // Flat common-threshold rescaling computed from registered pm_q[s][9:6]
     for (int s = 0; s < 64; s++) begin
@@ -178,28 +183,31 @@ module ccsds_conv_viterbi_codec
       end
     end
 
-    // 6-Stage Binary Comparator Tree (argmin over nxt_pm[0..63], Fix P1-4)
+    // Stage 2A (64 -> 8): Device-agnostic 3-level binary argmin tree carrying 1-bit survivor MSB
     for (int i = 0; i < 32; i++) begin
-      l1_pm[i]  = (nxt_pm[2*i] <= nxt_pm[2*i+1]) ? nxt_pm[2*i] : nxt_pm[2*i+1];
-      l1_idx[i] = (nxt_pm[2*i] <= nxt_pm[2*i+1]) ? 6'(2*i)     : 6'(2*i+1);
+      l1_pm[i]  = (pm_q[2*i] <= pm_q[2*i+1]) ? pm_q[2*i]   : pm_q[2*i+1];
+      l1_bit[i] = (pm_q[2*i] <= pm_q[2*i+1]) ? path_hist_q[2*i][TRACEBACK_DEPTH-1]
+                                             : path_hist_q[2*i+1][TRACEBACK_DEPTH-1];
     end
     for (int i = 0; i < 16; i++) begin
       l2_pm[i]  = (l1_pm[2*i] <= l1_pm[2*i+1]) ? l1_pm[2*i]  : l1_pm[2*i+1];
-      l2_idx[i] = (l1_pm[2*i] <= l1_pm[2*i+1]) ? l1_idx[2*i] : l1_idx[2*i+1];
+      l2_bit[i] = (l1_pm[2*i] <= l1_pm[2*i+1]) ? l1_bit[2*i] : l1_bit[2*i+1];
     end
     for (int i = 0; i < 8; i++) begin
       l3_pm[i]  = (l2_pm[2*i] <= l2_pm[2*i+1]) ? l2_pm[2*i]  : l2_pm[2*i+1];
-      l3_idx[i] = (l2_pm[2*i] <= l2_pm[2*i+1]) ? l2_idx[2*i] : l2_idx[2*i+1];
+      l3_bit[i] = (l2_pm[2*i] <= l2_pm[2*i+1]) ? l2_bit[2*i] : l2_bit[2*i+1];
     end
+
+    // Stage 2B (8 -> 1): Registered mid-tree cut (l3_pm_q / l3_bit_q) -> final ML survivor bit
     for (int i = 0; i < 4; i++) begin
-      l4_pm[i]  = (l3_pm[2*i] <= l3_pm[2*i+1]) ? l3_pm[2*i]  : l3_pm[2*i+1];
-      l4_idx[i] = (l3_pm[2*i] <= l3_pm[2*i+1]) ? l3_idx[2*i] : l3_idx[2*i+1];
+      l4_pm[i]  = (l3_pm_q[2*i] <= l3_pm_q[2*i+1]) ? l3_pm_q[2*i]  : l3_pm_q[2*i+1];
+      l4_bit[i] = (l3_pm_q[2*i] <= l3_pm_q[2*i+1]) ? l3_bit_q[2*i] : l3_bit_q[2*i+1];
     end
     for (int i = 0; i < 2; i++) begin
       l5_pm[i]  = (l4_pm[2*i] <= l4_pm[2*i+1]) ? l4_pm[2*i]  : l4_pm[2*i+1];
-      l5_idx[i] = (l4_pm[2*i] <= l4_pm[2*i+1]) ? l4_idx[2*i] : l4_idx[2*i+1];
+      l5_bit[i] = (l4_pm[2*i] <= l4_pm[2*i+1]) ? l4_bit[2*i] : l4_bit[2*i+1];
     end
-    best_state = (l5_pm[0] <= l5_pm[1]) ? l5_idx[0] : l5_idx[1];
+    best_bit = (l5_pm[0] <= l5_pm[1]) ? l5_bit[0] : l5_bit[1];
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -211,11 +219,35 @@ module ccsds_conv_viterbi_codec
       for (int s = 0; s < 64; s++) begin
         path_hist_q[s] <= '0;
       end
+      for (int i = 0; i < 8; i++) begin
+        l3_pm_q[i] <= 10'd256;
+      end
+      l3_bit_q         <= 8'd0;
       fill_cnt_q       <= 6'd0;
+      tb_eval_q        <= 1'b0;
+      tb_eval_s2_q     <= 1'b0;
       rx_dec_bit_out   <= 1'b0;
       rx_dec_valid_out <= 1'b0;
+      c2_invert_en_q   <= 1'b1;
     end else begin
-      rx_dec_valid_out <= 1'b0;
+      c2_invert_en_q   <= c2_invert_en;
+      // Stage 2B: Register final ML survivor bit from mid-tree pipeline registers
+      rx_dec_valid_out <= tb_eval_s2_q;
+      if (tb_eval_s2_q) begin
+        rx_dec_bit_out <= best_bit;
+      end
+
+      // Stage 2A: Register 8-way reduced metrics and survivor MSBs (snapshots path_hist_q)
+      tb_eval_s2_q <= tb_eval_q;
+      if (tb_eval_q) begin
+        for (int i = 0; i < 8; i++) begin
+          l3_pm_q[i] <= l3_pm[i];
+        end
+        l3_bit_q <= l3_bit;
+      end
+
+      // Stage 1: 64-State Parallel ACS update
+      tb_eval_q <= 1'b0;
       if (rx_sym_valid_in) begin
         for (int s = 0; s < 64; s++) begin
           pm_q[s]        <= nxt_pm[s];
@@ -223,8 +255,7 @@ module ccsds_conv_viterbi_codec
         end
 
         if (fill_cnt_q == 6'(TRACEBACK_DEPTH - 1)) begin
-          rx_dec_bit_out   <= nxt_path_hist[best_state][TRACEBACK_DEPTH-1];
-          rx_dec_valid_out <= 1'b1;
+          tb_eval_q <= 1'b1;
         end else begin
           fill_cnt_q <= fill_cnt_q + 6'd1;
         end

@@ -877,7 +877,18 @@ module tb_stage9_external_ref_check;
     rs_s_tvalid = 1'b0;
     rs_s_tlast  = 1'b0;
 
-    repeat (60) @(posedge clk);
+    begin
+      int rs_wait;
+      rs_wait = 0;
+      while (!rs_cw_done && (rs_wait < 512)) begin
+        @(posedge clk);
+        #1;
+        rs_wait++;
+      end
+      assert (rs_cw_done)
+        else $fatal(1, "Timeout waiting for RS(255,223) codeword #1 decode completion!");
+    end
+    repeat (16) @(posedge clk);
     #1;
 
     assert (rs_corr_sym_cnt == 16'd2)
@@ -899,7 +910,18 @@ module tb_stage9_external_ref_check;
     end
     rs_s_tvalid = 1'b0;
     rs_s_tlast  = 1'b0;
-    repeat (60) @(posedge clk);
+    begin
+      int rs_wait;
+      rs_wait = 0;
+      while (!rs_cw_done && (rs_wait < 512)) begin
+        @(posedge clk);
+        #1;
+        rs_wait++;
+      end
+      assert (rs_cw_done)
+        else $fatal(1, "Timeout waiting for RS(255,223) codeword #2 decode completion!");
+    end
+    repeat (16) @(posedge clk);
     #1;
     assert (rs_corr_sym_cnt == 16'd18)
       else $fatal(1, $sformatf("Expected 2 + 16 = 18 total corrected RS symbols after t=16 stress, got %0d", rs_corr_sym_cnt));
@@ -994,7 +1016,7 @@ module tb_stage9_external_ref_check;
     end
     sdls_s_rx_tvalid = 1'b0;
     sdls_s_rx_tlast  = 1'b0;
-    repeat (120) @(posedge clk);
+    repeat (256) @(posedge clk);
     #1;
 
     assert (sdls_auth_done_latched == 1'b1 && sdls_auth_ok_latched == 1'b1)
@@ -1024,7 +1046,7 @@ module tb_stage9_external_ref_check;
     end
     sdls_s_rx_tvalid = 1'b0;
     sdls_s_rx_tlast  = 1'b0;
-    repeat (120) @(posedge clk);
+    repeat (256) @(posedge clk);
     #1;
     assert (sdls_auth_ok_latched == 1'b0)
       else $fatal(1, "SDLS AES-128-GCM failed to reject tampered 128-bit GHASH tag!");

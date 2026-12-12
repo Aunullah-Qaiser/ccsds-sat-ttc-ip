@@ -1,7 +1,7 @@
 /**
  * ============================================================================
  * File Name   : z7035_stage1_ps7_loopback_test.c
- * Project     : CCSDS-SAT-TTC-IP (v2.40.3)
+ * Project     : CCSDS-SAT-TTC-IP (v2.41.0)
  * Target      : Zynq-7035 PS7 ARM Cortex-A9 (ADRV9361-Z7035 + ADRV1CRR-BOB)
  * Description : Stage 1 Bare-Metal Vitis C Bring-Up & Self-Test Application.
  *               Tests full bidirectional Baseband I/Q Loopback in the Vivado
@@ -91,7 +91,7 @@ static int axis_fifo_poll_and_verify_16b_pkt(uintptr_t fifo_base,
 
 int main(void) {
     printf("\r\n================================================================\r\n");
-    printf(" CCSDS-SAT-TTC-IP (v2.40.3) — ADRV9361-Z7035 Stage 1 BD Loopback\r\n");
+    printf(" CCSDS-SAT-TTC-IP (v2.41.0) — ADRV9361-Z7035 Stage 1 BD Loopback\r\n");
     printf("================================================================\r\n");
 
     /* 1. Drive Hardware Mission Straps via AXI GPIO Ch1 (0x4120_0000):

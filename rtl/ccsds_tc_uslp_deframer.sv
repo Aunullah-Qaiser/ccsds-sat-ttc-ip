@@ -120,7 +120,7 @@ module ccsds_tc_uslp_deframer
     return c;
   endfunction
 
-  assign s_axis_tready         = m_axis_tready || !m_axis_tvalid;
+  assign s_axis_tready         = (!m_axis_tvalid) || m_axis_tready;
   assign parsed_tc_hdr         = cur_tc_hdr_q;
   assign parsed_tc_seg_hdr     = cur_tc_seg_hdr_q;
   assign parsed_prox1_hdr      = cur_prox1_hdr_q;
@@ -178,13 +178,13 @@ module ccsds_tc_uslp_deframer
         m_axis_tlast  <= 1'b0;
       end
 
-      if (s_axis_tvalid && s_axis_tready) begin
-        if (s_axis_tabort) begin
-          state_q              <= DEFRAME_IDLE_OR_HDR0;
-          crc16_q              <= INIT_CRC16_CCITT;
-          crc32_q              <= INIT_CRC32_PROX1;
-          frame_rollback_pulse <= (state_q != DEFRAME_IDLE_OR_HDR0);
-        end else if (s_axis_tlast &&
+      if (s_axis_tabort) begin
+        state_q              <= DEFRAME_IDLE_OR_HDR0;
+        crc16_q              <= INIT_CRC16_CCITT;
+        crc32_q              <= INIT_CRC32_PROX1;
+        frame_rollback_pulse <= (state_q != DEFRAME_IDLE_OR_HDR0);
+      end else if (s_axis_tvalid && s_axis_tready) begin
+        if (s_axis_tlast &&
                      !((state_q == DEFRAME_BODY_AND_CRC) && ((byte_cnt_q + 16'd1) == total_frame_bytes_q))) begin
           if (state_q != DEFRAME_IDLE_OR_HDR0) begin
             frame_rollback_pulse <= 1'b1;

@@ -11,6 +11,8 @@
 //                   computed via a 2-LUT 3-bit popcount and registered lookahead
 //                   output tx_pn_chip_q (Fix CR-12: eliminates 13-level cross-
 //                   module critical path into u_phy_modem for >320 MHz Fmax).
+//                 - Magnitude-based lock detection (|corr_c1..c6|) for 0/180 deg
+//                   RF carrier phase ambiguity immunity in Stage 2B/3 RF links.
 //=============================================================================
 `timescale 1ns / 1ps
 
@@ -159,7 +161,14 @@ module ccsds_pn_ranging
 
       if (chip_en_in) begin
         logic signed [15:0] samp_ext;
+        logic signed [15:0] abs_c1, abs_c2, abs_c3, abs_c4, abs_c5, abs_c6;
         samp_ext = {{8{rx_chip_sample_in[7]}}, rx_chip_sample_in};
+        abs_c1   = corr_c1_q[15] ? (-corr_c1_q) : corr_c1_q;
+        abs_c2   = corr_c2_q[15] ? (-corr_c2_q) : corr_c2_q;
+        abs_c3   = corr_c3_q[15] ? (-corr_c3_q) : corr_c3_q;
+        abs_c4   = corr_c4_q[15] ? (-corr_c4_q) : corr_c4_q;
+        abs_c5   = corr_c5_q[15] ? (-corr_c5_q) : corr_c5_q;
+        abs_c6   = corr_c6_q[15] ? (-corr_c6_q) : corr_c6_q;
 
         composite_idx_q <= (composite_idx_q == 20'd1009469) ? 20'd0 : (composite_idx_q + 20'd1);
 
@@ -170,15 +179,15 @@ module ccsds_pn_ranging
         corr_c5_q <= corr_c5_q + (c5_bit ? samp_ext : -samp_ext);
         corr_c6_q <= corr_c6_q + (c6_bit ? samp_ext : -samp_ext);
 
-        if (corr_c1_q >= $signed(LOCK_THRESHOLD)) begin
+        if (abs_c1 >= $signed(LOCK_THRESHOLD)) begin
           c1_lock_q <= 1'b1;
         end
-        if ((corr_c1_q >= $signed(LOCK_THRESHOLD)) &&
-            (corr_c2_q >= $signed(LOCK_THRESHOLD >> 2)) &&
-            (corr_c3_q >= $signed(LOCK_THRESHOLD >> 2)) &&
-            (corr_c4_q >= $signed(LOCK_THRESHOLD >> 2)) &&
-            (corr_c5_q >= $signed(LOCK_THRESHOLD >> 2)) &&
-            (corr_c6_q >= $signed(LOCK_THRESHOLD >> 2))) begin
+        if ((abs_c1 >= $signed(LOCK_THRESHOLD)) &&
+            (abs_c2 >= $signed(LOCK_THRESHOLD >> 2)) &&
+            (abs_c3 >= $signed(LOCK_THRESHOLD >> 2)) &&
+            (abs_c4 >= $signed(LOCK_THRESHOLD >> 2)) &&
+            (abs_c5 >= $signed(LOCK_THRESHOLD >> 2)) &&
+            (abs_c6 >= $signed(LOCK_THRESHOLD >> 2))) begin
           all_lock_q <= 1'b1;
         end
       end

@@ -1,6 +1,6 @@
 # ==============================================================================
 # File Name   : create_z7035_stage1_bd_loopback.tcl
-# Project     : CCSDS-SAT-TTC-IP (v2.40.3)
+# Project     : CCSDS-SAT-TTC-IP (v2.41.0)
 # Target Hardware:
 #   - SOM     : Analog Devices ADRV9361-Z7035 (Xilinx Zynq-7000 xc7z035ifbg676-2L)
 #   - Carrier : Analog Devices ADRV1CRR-BOB Breakout Carrier
@@ -101,7 +101,7 @@ set WRAPPER_V [file normalize "rtl/ccsds_sat_ttc_bd_wrapper.v"]
 add_files -norecurse -fileset sources_1 $WRAPPER_V
 set_property file_type Verilog [get_files $WRAPPER_V]
 
-# Add Stage 1 XDC Constraints (Async Clock Groups + BOB Status LEDs)
+# Add Stage 1 XDC Constraints (Async Clock Groups + Reset False Path)
 set STAGE1_XDC [file normalize "constraints/adrv9361_z7035_bob_stage1.xdc"]
 if {[file exists $STAGE1_XDC]} {
     add_files -fileset constrs_1 -norecurse $STAGE1_XDC
@@ -156,12 +156,15 @@ apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 \
     -config {make_external "FIXED_IO, DDR" Master "Disable" Slave "Disable"} $ps7
 
 # 3.2 Clocking Wizard: Synthesize the 4 Isolated CCSDS Clock Domains from FCLK_CLK0 (100 MHz)
+#   - PRIM_SOURCE = No_buffer prevents duplicate primary create_clock on internal FCLK_CLK0
+#     (eliminates TIMING-2 and TIMING-4 Critical Warnings)
 #   - clk_out1 : 100.0 MHz -> clk_sys     (OBC AXI4-Lite / AXI4-Stream / SDLS / Framer)
 #   - clk_out2 :  16.0 MHz -> clk_tc_safe (Independent Uplink Telecommand / FARM-1 / HCPD)
 #   - clk_out3 :  50.0 MHz -> clk_tx_sym  (Downlink CADU & Inner K=7 Convolutional Codec)
 #   - clk_out4 : 120.0 MHz -> clk_adc_iq  (Baseband 4-SPS SRRC / Gardner STR / Costas / PN)
 set clk_wiz [create_ip_cell "clk_wiz" "clk_wiz_ccsds"]
 set_property -dict [list \
+    CONFIG.PRIM_SOURCE                  {No_buffer} \
     CONFIG.PRIM_IN_FREQ.VALUE_SRC       {USER} \
     CONFIG.PRIM_IN_FREQ                 {100.000} \
     CONFIG.CLKOUT2_USED                 {true} \
@@ -175,17 +178,17 @@ set_property -dict [list \
     CONFIG.RESET_PORT                   {resetn} \
 ] $clk_wiz
 
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0]   [get_bd_pins clk_wiz_ccsds/clk_in1]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0]    [get_bd_pins clk_wiz_ccsds/clk_in1]
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins clk_wiz_ccsds/resetn]
 
 # 3.3 Processor System Reset Synchronizer (Synchronous to clk_sys = 100 MHz)
 set rst_sys [create_ip_cell "proc_sys_reset" "rst_clk_sys_100M"]
-connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out1]           [get_bd_pins rst_clk_sys_100M/slowest_sync_clk]
+connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out1]            [get_bd_pins rst_clk_sys_100M/slowest_sync_clk]
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_clk_sys_100M/ext_reset_in]
-connect_bd_net [get_bd_pins clk_wiz_ccsds/locked]             [get_bd_pins rst_clk_sys_100M/dcm_locked]
+connect_bd_net [get_bd_pins clk_wiz_ccsds/locked]              [get_bd_pins rst_clk_sys_100M/dcm_locked]
 
 # Connect M_AXI_GP0 clock to clk_sys (100 MHz)
-connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out1]           [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK]
+connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out1]            [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK]
 
 # 3.4 AXI Interconnect / SmartConnect for PS7 M_AXI_GP0 Slave Peripherals
 set axi_ic [create_ip_cell "axi_interconnect" "axi_ic_gp0"]
@@ -205,7 +208,7 @@ for {set i 0} {$i < $num_masters} {incr i} {
 }
 
 # 3.5 AXI GPIO for Runtime Hardware Mission Straps (Ch 1 Output) & Status Monitor (Ch 2 Input)
-#   GPIO Ch1 Out [17:0]:
+#   GPIO Ch1 Out [19:0]:
 #     [1:0]   = link_proto_override_en (2'b00 = use CSR 0x04[14:12])
 #     [3:2]   = ul_fec_override_en     (2'd1 = BCH(63,56), 2'd2 = LDPC(128,64), 2'd0 = Uncoded)
 #     [4]     = sdls_en_cfg
@@ -291,6 +294,7 @@ proc create_ccsds_node {node_name role_mode m_csr_idx m_fifo_idx} {
     connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out3]               [get_bd_pins $core/clk_tx_sym]
     connect_bd_net [get_bd_pins clk_wiz_ccsds/clk_out4]               [get_bd_pins $core/clk_adc_iq]
     connect_bd_net [get_bd_pins rst_clk_sys_100M/peripheral_aresetn]  [get_bd_pins $core/rst_n]
+    connect_bd_net [get_bd_pins rst_clk_sys_100M/peripheral_aresetn]  [get_bd_pins $core/tx_iq_ready_in]
     connect_bd_net $p_pps_pulse                                       [get_bd_pins $core/pps_1hz_in]
 
     # Hardware Mission Straps
@@ -389,16 +393,23 @@ connect_bd_net [get_bd_pins $mon_core/fault_irq_out]         [get_bd_pins proces
 # ------------------------------------------------------------------------------
 set ps7_space [get_bd_addr_spaces processing_system7_0/Data]
 
-assign_bd_address -target_address_space $ps7_space     -offset 0x41200000 -range 64K [get_bd_addr_segs axi_gpio_straps/S_AXI/Reg]
+assign_bd_address -target_address_space $ps7_space \
+    -offset 0x41200000 -range 64K [get_bd_addr_segs axi_gpio_straps/S_AXI/Reg]
 
 if {$LOOPBACK_TOPOLOGY eq "DUAL_EGSE_TO_FLIGHT"} {
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C00000 -range 4K  [get_bd_addr_segs ccsds_gnd_egse/s_axi/reg0]
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C10000 -range 64K [get_bd_addr_segs ccsds_gnd_egse_pkt_fifo/S_AXI/Mem0]
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C20000 -range 4K  [get_bd_addr_segs ccsds_sc_flight/s_axi/reg0]
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C30000 -range 64K [get_bd_addr_segs ccsds_sc_flight_pkt_fifo/S_AXI/Mem0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C00000 -range 4K  [get_bd_addr_segs ccsds_gnd_egse/s_axi/reg0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C10000 -range 64K [get_bd_addr_segs ccsds_gnd_egse_pkt_fifo/S_AXI/Mem0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C20000 -range 4K  [get_bd_addr_segs ccsds_sc_flight/s_axi/reg0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C30000 -range 64K [get_bd_addr_segs ccsds_sc_flight_pkt_fifo/S_AXI/Mem0]
 } else {
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C00000 -range 4K  [get_bd_addr_segs ccsds_ttc_univ/s_axi/reg0]
-    assign_bd_address -target_address_space $ps7_space         -offset 0x43C10000 -range 64K [get_bd_addr_segs ccsds_ttc_univ_pkt_fifo/S_AXI/Mem0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C00000 -range 4K  [get_bd_addr_segs ccsds_ttc_univ/s_axi/reg0]
+    assign_bd_address -target_address_space $ps7_space \
+        -offset 0x43C10000 -range 64K [get_bd_addr_segs ccsds_ttc_univ_pkt_fifo/S_AXI/Mem0]
 }
 
 # ------------------------------------------------------------------------------

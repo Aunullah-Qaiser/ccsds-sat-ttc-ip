@@ -44,3 +44,10 @@ v2_*.txt
 apply_v2_*.py
 *.vcd
 build/
+
+# Vivado / Vitis build outputs & logs
+vivado_z7035_stage2/
+vitis/
+vitis_z7035_stage2b/
+nlviewcommon.logfile
+reports/*.bak_*.json

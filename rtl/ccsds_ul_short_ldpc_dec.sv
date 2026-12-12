@@ -3,27 +3,26 @@
 // Project     : CCSDS-SAT-TTC-IP (Spacecraft Flight TT&C & Hardware EGSE IP)
 // Standard    : IEEE 1800-2017 SystemVerilog (Synthesizable)
 // Description : Official CCSDS 231.1-O-1 Table 2-4 Uplink Short Block-Length
-//               Quasi-Cyclic LDPC (128,64) Folded Row-Serial Soft-Decision
-//               Offset Min-Sum (OMS) Iterative Decoder (Option 1A, Fix P1-3)
-//               with Early Syndrome Stopping, 64-bit Tail Sequence Detection
+//               Quasi-Cyclic LDPC (128,64) Folded Row-Layered Normalized
+//               Min-Sum (L-NMS, alpha=0.75) Iterative Decoder with Early
+//               Syndrome Stopping, 64-bit Tail Sequence Detection
 //               (0x55555555_555555AA), Inline h_TC De-Randomizer, and 100%
-//               Packed-Vector State Storage (Zero Verilator BLKLOOPINIT, Fix P0-1):
+//               Packed-Vector State Storage (Zero Verilator BLKLOOPINIT):
 //                 - Embeds the exact 64x128 parity-check matrix H_64x128 from
 //                   CCSDS 231.1-O-1 Table 2-4 (d_c=8 check weight, d_v=5 info
 //                   variable weight, d_v=3 parity variable weight, G*H^T == 0).
-//                 - Folded 16-row-per-clock Soft-Decision Offset Min-Sum (OMS)
-//                   check-node processor (`LDPC_OMS_ROW_PASS`, 4 cycles for 64
-//                   rows) computing first and second minima (`min1`, `min2`,
-//                   offset beta=1) across 4-bit channel LLR magnitudes, saving
-//                   >75% check-node LUTs while delivering soft-decision coding
-//                   gain over AWGN channels.
+//                 - Folded 16-row-per-clock Layered Normalized Min-Sum (L-NMS)
+//                   check-node processor (`LDPC_LNMS_ROW_PASS`, 4 cycles for 64
+//                   rows) updating 8-bit signed posterior LLRs (Lv) and 6-bit
+//                   signed check-to-variable edge messages (E_{r,s}) with
+//                   normalization factor alpha = 0.75 ((3*min + 2) >>> 2).
 // =============================================================================
 `timescale 1ns / 1ps
 
 module ccsds_ul_short_ldpc_dec
   import ccsds_pkg::*;
 #(
-  parameter int unsigned MAX_ITER = 16
+  parameter int unsigned MAX_ITER = 24
 ) (
   input  logic              clk,
   input  logic              rst_n,
@@ -118,348 +117,80 @@ module ccsds_ul_short_ldpc_dec
     128'h00018000008000090004800000010000
   };
 
-  // Connected check-node indices per variable node v=0..127 (5 checks for v<64, 3 checks for v>=64)
-  localparam logic [5:0] LDPC128_COL_IDX [0:127][0:4] = '{
-    '{6'd0, 6'd9, 6'd26, 6'd44, 6'd48},
-    '{6'd1, 6'd10, 6'd27, 6'd45, 6'd49},
-    '{6'd2, 6'd11, 6'd28, 6'd46, 6'd50},
-    '{6'd3, 6'd12, 6'd29, 6'd47, 6'd51},
-    '{6'd4, 6'd13, 6'd30, 6'd32, 6'd52},
-    '{6'd5, 6'd14, 6'd31, 6'd33, 6'd53},
-    '{6'd6, 6'd15, 6'd16, 6'd34, 6'd54},
-    '{6'd0, 6'd7, 6'd17, 6'd35, 6'd55},
-    '{6'd1, 6'd8, 6'd18, 6'd36, 6'd56},
-    '{6'd2, 6'd9, 6'd19, 6'd37, 6'd57},
-    '{6'd3, 6'd10, 6'd20, 6'd38, 6'd58},
-    '{6'd4, 6'd11, 6'd21, 6'd39, 6'd59},
-    '{6'd5, 6'd12, 6'd22, 6'd40, 6'd60},
-    '{6'd6, 6'd13, 6'd23, 6'd41, 6'd61},
-    '{6'd7, 6'd14, 6'd24, 6'd42, 6'd62},
-    '{6'd8, 6'd15, 6'd25, 6'd43, 6'd63},
-    '{6'd14, 6'd16, 6'd17, 6'd47, 6'd63},
-    '{6'd15, 6'd17, 6'd18, 6'd32, 6'd48},
-    '{6'd0, 6'd18, 6'd19, 6'd33, 6'd49},
-    '{6'd1, 6'd19, 6'd20, 6'd34, 6'd50},
-    '{6'd2, 6'd20, 6'd21, 6'd35, 6'd51},
-    '{6'd3, 6'd21, 6'd22, 6'd36, 6'd52},
-    '{6'd4, 6'd22, 6'd23, 6'd37, 6'd53},
-    '{6'd5, 6'd23, 6'd24, 6'd38, 6'd54},
-    '{6'd6, 6'd24, 6'd25, 6'd39, 6'd55},
-    '{6'd7, 6'd25, 6'd26, 6'd40, 6'd56},
-    '{6'd8, 6'd26, 6'd27, 6'd41, 6'd57},
-    '{6'd9, 6'd27, 6'd28, 6'd42, 6'd58},
-    '{6'd10, 6'd28, 6'd29, 6'd43, 6'd59},
-    '{6'd11, 6'd29, 6'd30, 6'd44, 6'd60},
-    '{6'd12, 6'd30, 6'd31, 6'd45, 6'd61},
-    '{6'd13, 6'd16, 6'd31, 6'd46, 6'd62},
-    '{6'd2, 6'd16, 6'd32, 6'd33, 6'd55},
-    '{6'd3, 6'd17, 6'd33, 6'd34, 6'd56},
-    '{6'd4, 6'd18, 6'd34, 6'd35, 6'd57},
-    '{6'd5, 6'd19, 6'd35, 6'd36, 6'd58},
-    '{6'd6, 6'd20, 6'd36, 6'd37, 6'd59},
-    '{6'd7, 6'd21, 6'd37, 6'd38, 6'd60},
-    '{6'd8, 6'd22, 6'd38, 6'd39, 6'd61},
-    '{6'd9, 6'd23, 6'd39, 6'd40, 6'd62},
-    '{6'd10, 6'd24, 6'd40, 6'd41, 6'd63},
-    '{6'd11, 6'd25, 6'd41, 6'd42, 6'd48},
-    '{6'd12, 6'd26, 6'd42, 6'd43, 6'd49},
-    '{6'd13, 6'd27, 6'd43, 6'd44, 6'd50},
-    '{6'd14, 6'd28, 6'd44, 6'd45, 6'd51},
-    '{6'd15, 6'd29, 6'd45, 6'd46, 6'd52},
-    '{6'd0, 6'd30, 6'd46, 6'd47, 6'd53},
-    '{6'd1, 6'd31, 6'd32, 6'd47, 6'd54},
-    '{6'd10, 6'd31, 6'd34, 6'd48, 6'd51},
-    '{6'd11, 6'd16, 6'd35, 6'd49, 6'd52},
-    '{6'd12, 6'd17, 6'd36, 6'd50, 6'd53},
-    '{6'd13, 6'd18, 6'd37, 6'd51, 6'd54},
-    '{6'd14, 6'd19, 6'd38, 6'd52, 6'd55},
-    '{6'd15, 6'd20, 6'd39, 6'd53, 6'd56},
-    '{6'd0, 6'd21, 6'd40, 6'd54, 6'd57},
-    '{6'd1, 6'd22, 6'd41, 6'd55, 6'd58},
-    '{6'd2, 6'd23, 6'd42, 6'd56, 6'd59},
-    '{6'd3, 6'd24, 6'd43, 6'd57, 6'd60},
-    '{6'd4, 6'd25, 6'd44, 6'd58, 6'd61},
-    '{6'd5, 6'd26, 6'd45, 6'd59, 6'd62},
-    '{6'd6, 6'd27, 6'd46, 6'd60, 6'd63},
-    '{6'd7, 6'd28, 6'd47, 6'd48, 6'd61},
-    '{6'd8, 6'd29, 6'd32, 6'd49, 6'd62},
-    '{6'd9, 6'd30, 6'd33, 6'd50, 6'd63},
-    '{6'd16, 6'd37, 6'd50, 6'd63, 6'd63},
-    '{6'd17, 6'd38, 6'd51, 6'd63, 6'd63},
-    '{6'd18, 6'd39, 6'd52, 6'd63, 6'd63},
-    '{6'd19, 6'd40, 6'd53, 6'd63, 6'd63},
-    '{6'd20, 6'd41, 6'd54, 6'd63, 6'd63},
-    '{6'd21, 6'd42, 6'd55, 6'd63, 6'd63},
-    '{6'd22, 6'd43, 6'd56, 6'd63, 6'd63},
-    '{6'd23, 6'd44, 6'd57, 6'd63, 6'd63},
-    '{6'd24, 6'd45, 6'd58, 6'd63, 6'd63},
-    '{6'd25, 6'd46, 6'd59, 6'd63, 6'd63},
-    '{6'd26, 6'd47, 6'd60, 6'd63, 6'd63},
-    '{6'd27, 6'd32, 6'd61, 6'd63, 6'd63},
-    '{6'd28, 6'd33, 6'd62, 6'd63, 6'd63},
-    '{6'd29, 6'd34, 6'd63, 6'd63, 6'd63},
-    '{6'd30, 6'd35, 6'd48, 6'd63, 6'd63},
-    '{6'd31, 6'd36, 6'd49, 6'd63, 6'd63},
-    '{6'd0, 6'd32, 6'd63, 6'd63, 6'd63},
-    '{6'd1, 6'd33, 6'd48, 6'd63, 6'd63},
-    '{6'd2, 6'd34, 6'd49, 6'd63, 6'd63},
-    '{6'd3, 6'd35, 6'd50, 6'd63, 6'd63},
-    '{6'd4, 6'd36, 6'd51, 6'd63, 6'd63},
-    '{6'd5, 6'd37, 6'd52, 6'd63, 6'd63},
-    '{6'd6, 6'd38, 6'd53, 6'd63, 6'd63},
-    '{6'd7, 6'd39, 6'd54, 6'd63, 6'd63},
-    '{6'd8, 6'd40, 6'd55, 6'd63, 6'd63},
-    '{6'd9, 6'd41, 6'd56, 6'd63, 6'd63},
-    '{6'd10, 6'd42, 6'd57, 6'd63, 6'd63},
-    '{6'd11, 6'd43, 6'd58, 6'd63, 6'd63},
-    '{6'd12, 6'd44, 6'd59, 6'd63, 6'd63},
-    '{6'd13, 6'd45, 6'd60, 6'd63, 6'd63},
-    '{6'd14, 6'd46, 6'd61, 6'd63, 6'd63},
-    '{6'd15, 6'd47, 6'd62, 6'd63, 6'd63},
-    '{6'd3, 6'd16, 6'd48, 6'd63, 6'd63},
-    '{6'd4, 6'd17, 6'd49, 6'd63, 6'd63},
-    '{6'd5, 6'd18, 6'd50, 6'd63, 6'd63},
-    '{6'd6, 6'd19, 6'd51, 6'd63, 6'd63},
-    '{6'd7, 6'd20, 6'd52, 6'd63, 6'd63},
-    '{6'd8, 6'd21, 6'd53, 6'd63, 6'd63},
-    '{6'd9, 6'd22, 6'd54, 6'd63, 6'd63},
-    '{6'd10, 6'd23, 6'd55, 6'd63, 6'd63},
-    '{6'd11, 6'd24, 6'd56, 6'd63, 6'd63},
-    '{6'd12, 6'd25, 6'd57, 6'd63, 6'd63},
-    '{6'd13, 6'd26, 6'd58, 6'd63, 6'd63},
-    '{6'd14, 6'd27, 6'd59, 6'd63, 6'd63},
-    '{6'd15, 6'd28, 6'd60, 6'd63, 6'd63},
-    '{6'd0, 6'd29, 6'd61, 6'd63, 6'd63},
-    '{6'd1, 6'd30, 6'd62, 6'd63, 6'd63},
-    '{6'd2, 6'd31, 6'd63, 6'd63, 6'd63},
-    '{6'd0, 6'd25, 6'd45, 6'd63, 6'd63},
-    '{6'd1, 6'd26, 6'd46, 6'd63, 6'd63},
-    '{6'd2, 6'd27, 6'd47, 6'd63, 6'd63},
-    '{6'd3, 6'd28, 6'd32, 6'd63, 6'd63},
-    '{6'd4, 6'd29, 6'd33, 6'd63, 6'd63},
-    '{6'd5, 6'd30, 6'd34, 6'd63, 6'd63},
-    '{6'd6, 6'd31, 6'd35, 6'd63, 6'd63},
-    '{6'd7, 6'd16, 6'd36, 6'd63, 6'd63},
-    '{6'd8, 6'd17, 6'd37, 6'd63, 6'd63},
-    '{6'd9, 6'd18, 6'd38, 6'd63, 6'd63},
-    '{6'd10, 6'd19, 6'd39, 6'd63, 6'd63},
-    '{6'd11, 6'd20, 6'd40, 6'd63, 6'd63},
-    '{6'd12, 6'd21, 6'd41, 6'd63, 6'd63},
-    '{6'd13, 6'd22, 6'd42, 6'd63, 6'd63},
-    '{6'd14, 6'd23, 6'd43, 6'd63, 6'd63},
-    '{6'd15, 6'd24, 6'd44, 6'd63, 6'd63}
+  // Precomputed Row-to-Column Neighbor Lists (64 rows x 8 edges)
+  localparam int LDPC128_ROW_COLS [0:63][0:7] = '{
+    '{  0,   7,  18,  46,  54,  80, 109, 112},
+    '{  1,   8,  19,  47,  55,  81, 110, 113},
+    '{  2,   9,  20,  32,  56,  82, 111, 114},
+    '{  3,  10,  21,  33,  57,  83,  96, 115},
+    '{  4,  11,  22,  34,  58,  84,  97, 116},
+    '{  5,  12,  23,  35,  59,  85,  98, 117},
+    '{  6,  13,  24,  36,  60,  86,  99, 118},
+    '{  7,  14,  25,  37,  61,  87, 100, 119},
+    '{  8,  15,  26,  38,  62,  88, 101, 120},
+    '{  0,   9,  27,  39,  63,  89, 102, 121},
+    '{  1,  10,  28,  40,  48,  90, 103, 122},
+    '{  2,  11,  29,  41,  49,  91, 104, 123},
+    '{  3,  12,  30,  42,  50,  92, 105, 124},
+    '{  4,  13,  31,  43,  51,  93, 106, 125},
+    '{  5,  14,  16,  44,  52,  94, 107, 126},
+    '{  6,  15,  17,  45,  53,  95, 108, 127},
+    '{  6,  16,  31,  32,  49,  64,  96, 119},
+    '{  7,  16,  17,  33,  50,  65,  97, 120},
+    '{  8,  17,  18,  34,  51,  66,  98, 121},
+    '{  9,  18,  19,  35,  52,  67,  99, 122},
+    '{ 10,  19,  20,  36,  53,  68, 100, 123},
+    '{ 11,  20,  21,  37,  54,  69, 101, 124},
+    '{ 12,  21,  22,  38,  55,  70, 102, 125},
+    '{ 13,  22,  23,  39,  56,  71, 103, 126},
+    '{ 14,  23,  24,  40,  57,  72, 104, 127},
+    '{ 15,  24,  25,  41,  58,  73, 105, 112},
+    '{  0,  25,  26,  42,  59,  74, 106, 113},
+    '{  1,  26,  27,  43,  60,  75, 107, 114},
+    '{  2,  27,  28,  44,  61,  76, 108, 115},
+    '{  3,  28,  29,  45,  62,  77, 109, 116},
+    '{  4,  29,  30,  46,  63,  78, 110, 117},
+    '{  5,  30,  31,  47,  48,  79, 111, 118},
+    '{  4,  17,  32,  47,  62,  75,  80, 115},
+    '{  5,  18,  32,  33,  63,  76,  81, 116},
+    '{  6,  19,  33,  34,  48,  77,  82, 117},
+    '{  7,  20,  34,  35,  49,  78,  83, 118},
+    '{  8,  21,  35,  36,  50,  79,  84, 119},
+    '{  9,  22,  36,  37,  51,  64,  85, 120},
+    '{ 10,  23,  37,  38,  52,  65,  86, 121},
+    '{ 11,  24,  38,  39,  53,  66,  87, 122},
+    '{ 12,  25,  39,  40,  54,  67,  88, 123},
+    '{ 13,  26,  40,  41,  55,  68,  89, 124},
+    '{ 14,  27,  41,  42,  56,  69,  90, 125},
+    '{ 15,  28,  42,  43,  57,  70,  91, 126},
+    '{  0,  29,  43,  44,  58,  71,  92, 127},
+    '{  1,  30,  44,  45,  59,  72,  93, 112},
+    '{  2,  31,  45,  46,  60,  73,  94, 113},
+    '{  3,  16,  46,  47,  61,  74,  95, 114},
+    '{  0,  17,  41,  48,  61,  78,  81,  96},
+    '{  1,  18,  42,  49,  62,  79,  82,  97},
+    '{  2,  19,  43,  50,  63,  64,  83,  98},
+    '{  3,  20,  44,  48,  51,  65,  84,  99},
+    '{  4,  21,  45,  49,  52,  66,  85, 100},
+    '{  5,  22,  46,  50,  53,  67,  86, 101},
+    '{  6,  23,  47,  51,  54,  68,  87, 102},
+    '{  7,  24,  32,  52,  55,  69,  88, 103},
+    '{  8,  25,  33,  53,  56,  70,  89, 104},
+    '{  9,  26,  34,  54,  57,  71,  90, 105},
+    '{ 10,  27,  35,  55,  58,  72,  91, 106},
+    '{ 11,  28,  36,  56,  59,  73,  92, 107},
+    '{ 12,  29,  37,  57,  60,  74,  93, 108},
+    '{ 13,  30,  38,  58,  61,  75,  94, 109},
+    '{ 14,  31,  39,  59,  62,  76,  95, 110},
+    '{ 15,  16,  40,  60,  63,  77,  80, 111}
   };
 
-  // Connected variable-node column indices per check row r=0..63 (weight d_c=8 each)
-  localparam logic [6:0] LDPC128_ROW_COLS [0:63][0:7] = '{
-    '{7'd0, 7'd7, 7'd18, 7'd46, 7'd54, 7'd80, 7'd109, 7'd112},
-    '{7'd1, 7'd8, 7'd19, 7'd47, 7'd55, 7'd81, 7'd110, 7'd113},
-    '{7'd2, 7'd9, 7'd20, 7'd32, 7'd56, 7'd82, 7'd111, 7'd114},
-    '{7'd3, 7'd10, 7'd21, 7'd33, 7'd57, 7'd83, 7'd96, 7'd115},
-    '{7'd4, 7'd11, 7'd22, 7'd34, 7'd58, 7'd84, 7'd97, 7'd116},
-    '{7'd5, 7'd12, 7'd23, 7'd35, 7'd59, 7'd85, 7'd98, 7'd117},
-    '{7'd6, 7'd13, 7'd24, 7'd36, 7'd60, 7'd86, 7'd99, 7'd118},
-    '{7'd7, 7'd14, 7'd25, 7'd37, 7'd61, 7'd87, 7'd100, 7'd119},
-    '{7'd8, 7'd15, 7'd26, 7'd38, 7'd62, 7'd88, 7'd101, 7'd120},
-    '{7'd0, 7'd9, 7'd27, 7'd39, 7'd63, 7'd89, 7'd102, 7'd121},
-    '{7'd1, 7'd10, 7'd28, 7'd40, 7'd48, 7'd90, 7'd103, 7'd122},
-    '{7'd2, 7'd11, 7'd29, 7'd41, 7'd49, 7'd91, 7'd104, 7'd123},
-    '{7'd3, 7'd12, 7'd30, 7'd42, 7'd50, 7'd92, 7'd105, 7'd124},
-    '{7'd4, 7'd13, 7'd31, 7'd43, 7'd51, 7'd93, 7'd106, 7'd125},
-    '{7'd5, 7'd14, 7'd16, 7'd44, 7'd52, 7'd94, 7'd107, 7'd126},
-    '{7'd6, 7'd15, 7'd17, 7'd45, 7'd53, 7'd95, 7'd108, 7'd127},
-    '{7'd6, 7'd16, 7'd31, 7'd32, 7'd49, 7'd64, 7'd96, 7'd119},
-    '{7'd7, 7'd16, 7'd17, 7'd33, 7'd50, 7'd65, 7'd97, 7'd120},
-    '{7'd8, 7'd17, 7'd18, 7'd34, 7'd51, 7'd66, 7'd98, 7'd121},
-    '{7'd9, 7'd18, 7'd19, 7'd35, 7'd52, 7'd67, 7'd99, 7'd122},
-    '{7'd10, 7'd19, 7'd20, 7'd36, 7'd53, 7'd68, 7'd100, 7'd123},
-    '{7'd11, 7'd20, 7'd21, 7'd37, 7'd54, 7'd69, 7'd101, 7'd124},
-    '{7'd12, 7'd21, 7'd22, 7'd38, 7'd55, 7'd70, 7'd102, 7'd125},
-    '{7'd13, 7'd22, 7'd23, 7'd39, 7'd56, 7'd71, 7'd103, 7'd126},
-    '{7'd14, 7'd23, 7'd24, 7'd40, 7'd57, 7'd72, 7'd104, 7'd127},
-    '{7'd15, 7'd24, 7'd25, 7'd41, 7'd58, 7'd73, 7'd105, 7'd112},
-    '{7'd0, 7'd25, 7'd26, 7'd42, 7'd59, 7'd74, 7'd106, 7'd113},
-    '{7'd1, 7'd26, 7'd27, 7'd43, 7'd60, 7'd75, 7'd107, 7'd114},
-    '{7'd2, 7'd27, 7'd28, 7'd44, 7'd61, 7'd76, 7'd108, 7'd115},
-    '{7'd3, 7'd28, 7'd29, 7'd45, 7'd62, 7'd77, 7'd109, 7'd116},
-    '{7'd4, 7'd29, 7'd30, 7'd46, 7'd63, 7'd78, 7'd110, 7'd117},
-    '{7'd5, 7'd30, 7'd31, 7'd47, 7'd48, 7'd79, 7'd111, 7'd118},
-    '{7'd4, 7'd17, 7'd32, 7'd47, 7'd62, 7'd75, 7'd80, 7'd115},
-    '{7'd5, 7'd18, 7'd32, 7'd33, 7'd63, 7'd76, 7'd81, 7'd116},
-    '{7'd6, 7'd19, 7'd33, 7'd34, 7'd48, 7'd77, 7'd82, 7'd117},
-    '{7'd7, 7'd20, 7'd34, 7'd35, 7'd49, 7'd78, 7'd83, 7'd118},
-    '{7'd8, 7'd21, 7'd35, 7'd36, 7'd50, 7'd79, 7'd84, 7'd119},
-    '{7'd9, 7'd22, 7'd36, 7'd37, 7'd51, 7'd64, 7'd85, 7'd120},
-    '{7'd10, 7'd23, 7'd37, 7'd38, 7'd52, 7'd65, 7'd86, 7'd121},
-    '{7'd11, 7'd24, 7'd38, 7'd39, 7'd53, 7'd66, 7'd87, 7'd122},
-    '{7'd12, 7'd25, 7'd39, 7'd40, 7'd54, 7'd67, 7'd88, 7'd123},
-    '{7'd13, 7'd26, 7'd40, 7'd41, 7'd55, 7'd68, 7'd89, 7'd124},
-    '{7'd14, 7'd27, 7'd41, 7'd42, 7'd56, 7'd69, 7'd90, 7'd125},
-    '{7'd15, 7'd28, 7'd42, 7'd43, 7'd57, 7'd70, 7'd91, 7'd126},
-    '{7'd0, 7'd29, 7'd43, 7'd44, 7'd58, 7'd71, 7'd92, 7'd127},
-    '{7'd1, 7'd30, 7'd44, 7'd45, 7'd59, 7'd72, 7'd93, 7'd112},
-    '{7'd2, 7'd31, 7'd45, 7'd46, 7'd60, 7'd73, 7'd94, 7'd113},
-    '{7'd3, 7'd16, 7'd46, 7'd47, 7'd61, 7'd74, 7'd95, 7'd114},
-    '{7'd0, 7'd17, 7'd41, 7'd48, 7'd61, 7'd78, 7'd81, 7'd96},
-    '{7'd1, 7'd18, 7'd42, 7'd49, 7'd62, 7'd79, 7'd82, 7'd97},
-    '{7'd2, 7'd19, 7'd43, 7'd50, 7'd63, 7'd64, 7'd83, 7'd98},
-    '{7'd3, 7'd20, 7'd44, 7'd48, 7'd51, 7'd65, 7'd84, 7'd99},
-    '{7'd4, 7'd21, 7'd45, 7'd49, 7'd52, 7'd66, 7'd85, 7'd100},
-    '{7'd5, 7'd22, 7'd46, 7'd50, 7'd53, 7'd67, 7'd86, 7'd101},
-    '{7'd6, 7'd23, 7'd47, 7'd51, 7'd54, 7'd68, 7'd87, 7'd102},
-    '{7'd7, 7'd24, 7'd32, 7'd52, 7'd55, 7'd69, 7'd88, 7'd103},
-    '{7'd8, 7'd25, 7'd33, 7'd53, 7'd56, 7'd70, 7'd89, 7'd104},
-    '{7'd9, 7'd26, 7'd34, 7'd54, 7'd57, 7'd71, 7'd90, 7'd105},
-    '{7'd10, 7'd27, 7'd35, 7'd55, 7'd58, 7'd72, 7'd91, 7'd106},
-    '{7'd11, 7'd28, 7'd36, 7'd56, 7'd59, 7'd73, 7'd92, 7'd107},
-    '{7'd12, 7'd29, 7'd37, 7'd57, 7'd60, 7'd74, 7'd93, 7'd108},
-    '{7'd13, 7'd30, 7'd38, 7'd58, 7'd61, 7'd75, 7'd94, 7'd109},
-    '{7'd14, 7'd31, 7'd39, 7'd59, 7'd62, 7'd76, 7'd95, 7'd110},
-    '{7'd15, 7'd16, 7'd40, 7'd60, 7'd63, 7'd77, 7'd80, 7'd111}
-  };
-
-  // Check-row slot index (0..7) where variable v appears in row LDPC128_COL_IDX[v][d]
-  localparam logic [2:0] LDPC128_COL_SLOT [0:127][0:4] = '{
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd0, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd0, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd1, 3'd1, 3'd0, 3'd0, 3'd0},
-    '{3'd2, 3'd1, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd1, 3'd1, 3'd1},
-    '{3'd2, 3'd2, 3'd2, 3'd1, 3'd1},
-    '{3'd3, 3'd3, 3'd2, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd2, 3'd2},
-    '{3'd3, 3'd3, 3'd3, 3'd3, 3'd2},
-    '{3'd4, 3'd4, 3'd4, 3'd3, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd3, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd3, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd3},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd4},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd4},
-    '{3'd4, 3'd4, 3'd4, 3'd4, 3'd4},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd5, 3'd5, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd5, 3'd6, 3'd6, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd6, 3'd6, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0},
-    '{3'd7, 3'd7, 3'd7, 3'd0, 3'd0}
-  };
-
-  typedef enum logic [3:0] {
-    LDPC_COLLECT_CB   = 4'd0,
-    LDPC_OMS_ROW_PASS = 4'd1,
-    LDPC_EVAL_SYN     = 4'd2,
-    LDPC_CALC_SCORE   = 4'd3,
-    LDPC_TREE_MAX_1   = 4'd4,
-    LDPC_TREE_MAX_2   = 4'd5,
-    LDPC_TREE_MAX_3   = 4'd6,
-    LDPC_FLIP_BITS    = 4'd7,
-    LDPC_EMIT_BYTES   = 4'd8
+  typedef enum logic [2:0] {
+    LDPC_COLLECT_CB    = 3'd0,
+    LDPC_LNMS_ROW_PASS = 3'd1,
+    LDPC_EVAL_SYN      = 3'd2,
+    LDPC_CHECK_SYN     = 3'd3,
+    LDPC_EMIT_BYTES    = 3'd4
   } ldpc_state_e;
 
   ldpc_state_e         state_q;
@@ -468,54 +199,66 @@ module ccsds_ul_short_ldpc_dec
   logic [4:0]          iter_cnt_q;
   logic [3:0]          emit_idx_q;
   logic [127:0]        hard_cb_q;
-  // Packed 1D vectors eliminate unpacked-array reset/loop assignments (Fix P0-1 BLKLOOPINIT)
-  logic [128*3-1:0]    llr_mag_packed_q;     // 3-bit unsigned LLR magnitude |L_ch(v)| in [1..7]
-  logic [64*3-1:0]     row_w1_packed_q;      // 3-bit OMS weight w1 = max(1, min1 - 1) per row r=0..63
-  logic [64*3-1:0]     row_w2_packed_q;      // 3-bit OMS weight w2 = max(1, min2 - 1) per row r=0..63
-  logic [64*3-1:0]     row_mpos_packed_q;    // 3-bit argmin slot index (0..7) per row r=0..63
+  // Packed 1D vectors eliminate unpacked-array reset/loop assignments (Zero Verilator BLKLOOPINIT)
+  logic [128*8-1:0]    lv_packed_q;          // 128 x 8-bit signed posterior LLRs [-127..127]
+  logic [512*6-1:0]    edge_packed_q;        // 64 rows x 8 edges x 6-bit signed E_{r,s} [-31..31]
   logic [63:0]         syn_vec_q;
-  logic [128*6-1:0]    vn_score_packed_q;    // 6-bit signed soft-OMS inversion score per variable v=0..127
-  logic [128*3-1:0]    unsat_packed_q;       // 3-bit unsatisfied check count per variable v=0..127
-  logic [32*6-1:0]     grp_max_packed_q;     // 32 x 6-bit signed Stage-1 binary max-tree registers (4-to-1)
-  logic [8*6-1:0]      sgrp_max_packed_q;    // 8 x 6-bit signed Stage-2 binary max-tree registers (4-to-1)
-  logic signed [5:0]   max_score_q;
   logic [63:0]         info_bits_q;
   logic [7:0]          lfsr_q;
 
-  function automatic logic [2:0] abs_llr3(input logic signed [3:0] llr);
+  // Clip signed integer to [-64..63] for 7-bit extrinsic q_{r,s}
+  function automatic logic signed [6:0] clip_s7(input logic signed [8:0] x);
+    if (x > 9'sd63)       return 7'sd63;
+    else if (x < -9'sd64) return -7'sd64;
+    else                  return x[6:0];
+  endfunction
+
+  // Clip signed integer to [-127..127] for 8-bit posterior L_v
+  function automatic logic signed [7:0] clip_s8(input logic signed [10:0] x);
+    if (x > 11'sd127)       return 8'sd127;
+    else if (x < -11'sd127) return -8'sd127;
+    else                    return x[7:0];
+  endfunction
+
+  // Convert 4-bit channel LLR + hard bit into 8-bit signed initial L_v = +/- (mag * 4)
+  function automatic logic signed [7:0] init_lv_from_ch(
+    input logic signed [3:0] llr,
+    input logic              hard_bit
+  );
     logic [3:0] mag4;
+    logic [2:0] mag3;
+    logic signed [7:0] pos_val;
     begin
-      mag4 = llr[3] ? (-llr) : llr;
-      if (mag4 > 4'd7)       return 3'd7;
-      else if (mag4 == 4'd0) return 3'd1;
-      else                   return mag4[2:0];
+      mag4    = llr[3] ? (-llr) : llr;
+      if (mag4 == 4'd0) begin
+        return 8'sd0;
+      end else begin
+        mag3    = (mag4 > 4'd7) ? 3'd7 : mag4[2:0];
+        pos_val = $signed({3'b000, mag3, 2'b00});
+        return hard_bit ? (-pos_val) : pos_val;
+      end
     end
   endfunction
 
-  function automatic logic signed [5:0] smax6(
-    input logic signed [5:0] a,
-    input logic signed [5:0] b
+  // Balanced 3-level tournament tree computing 6-bit normalized min1/min2 (alpha=0.75) and mpos
+  // Returns {w1[4:0], w2[4:0], mpos[2:0]} (13 bits)
+  function automatic logic [12:0] lnms_row_eval8(
+    input logic [6:0] mg0, input logic [6:0] mg1,
+    input logic [6:0] mg2, input logic [6:0] mg3,
+    input logic [6:0] mg4, input logic [6:0] mg5,
+    input logic [6:0] mg6, input logic [6:0] mg7
   );
-    return (a >= b) ? a : b;
-  endfunction
-
-  // Balanced 3-level tournament tree computing {w1[2:0], w2[2:0], mpos[2:0]} across 8 check edges
-  function automatic logic [8:0] oms_row_eval8(
-    input logic [2:0] mg0, input logic [2:0] mg1,
-    input logic [2:0] mg2, input logic [2:0] mg3,
-    input logic [2:0] mg4, input logic [2:0] mg5,
-    input logic [2:0] mg6, input logic [2:0] mg7
-  );
-    logic [2:0] p_m1 [0:3];
-    logic [2:0] p_m2 [0:3];
+    logic [6:0] p_m1 [0:3];
+    logic [6:0] p_m2 [0:3];
     logic [2:0] p_ps [0:3];
-    logic [2:0] q_m1 [0:1];
-    logic [2:0] q_m2 [0:1];
+    logic [6:0] q_m1 [0:1];
+    logic [6:0] q_m2 [0:1];
     logic [2:0] q_ps [0:1];
-    logic [2:0] m1, m2, mpos;
-    logic [2:0] w1, w2;
+    logic [6:0] m1, m2;
+    logic [2:0] mpos;
+    logic [8:0] s1, s2;
+    logic [4:0] w1, w2;
     begin
-      // Level 1: 4 pairs
       if (mg0 <= mg1) begin p_m1[0] = mg0; p_m2[0] = mg1; p_ps[0] = 3'd0; end
       else            begin p_m1[0] = mg1; p_m2[0] = mg0; p_ps[0] = 3'd1; end
       if (mg2 <= mg3) begin p_m1[1] = mg2; p_m2[1] = mg3; p_ps[1] = 3'd2; end
@@ -525,7 +268,6 @@ module ccsds_ul_short_ldpc_dec
       if (mg6 <= mg7) begin p_m1[3] = mg6; p_m2[3] = mg7; p_ps[3] = 3'd6; end
       else            begin p_m1[3] = mg7; p_m2[3] = mg6; p_ps[3] = 3'd7; end
 
-      // Level 2: 2 quads
       if (p_m1[0] <= p_m1[1]) begin
         q_m1[0] = p_m1[0];
         q_ps[0] = p_ps[0];
@@ -546,7 +288,6 @@ module ccsds_ul_short_ldpc_dec
         q_m2[1] = (p_m1[2] <= p_m2[3]) ? p_m1[2] : p_m2[3];
       end
 
-      // Level 3: Final octad
       if (q_m1[0] <= q_m1[1]) begin
         m1   = q_m1[0];
         mpos = q_ps[0];
@@ -557,8 +298,11 @@ module ccsds_ul_short_ldpc_dec
         m2   = (q_m1[0] <= q_m2[1]) ? q_m1[0] : q_m2[1];
       end
 
-      w1 = (m1 > 3'd1) ? (m1 - 3'd1) : 3'd1;
-      w2 = (m2 > 3'd1) ? (m2 - 3'd1) : 3'd1;
+      // Normalized Min-Sum alpha = 0.75: (3*m + 2) >> 2, saturated to [0..15] to prevent prior saturation
+      s1 = ({2'b00, m1} + {1'b0, m1, 1'b0} + 9'd2) >> 2;
+      s2 = ({2'b00, m2} + {1'b0, m2, 1'b0} + 9'd2) >> 2;
+      w1 = (s1 > 9'd15) ? 5'd15 : s1[4:0];
+      w2 = (s2 > 9'd15) ? 5'd15 : s2[4:0];
       return {w1, w2, mpos};
     end
   endfunction
@@ -587,6 +331,86 @@ module ccsds_ul_short_ldpc_dec
     return pn;
   endfunction
 
+  // Combinational 16-row Layered Normalized Min-Sum update for the active row_grp_q
+  logic [128*8-1:0] next_lv_comb;
+  logic [16*8*6-1:0] grp_new_edges_comb;
+
+  always_comb begin
+    logic signed [7:0] dlv_acc [0:127];
+    next_lv_comb       = lv_packed_q;
+    grp_new_edges_comb = '0;
+    for (int v = 0; v < 128; v++) begin
+      dlv_acc[v] = 8'sd0;
+    end
+
+    for (int k = 0; k < 16; k++) begin
+      int r_idx;
+      logic signed [6:0] q_ext [0:7];
+      logic              q_sgn [0:7];
+      logic [6:0]        q_mag [0:7];
+      logic              sgn_prod;
+      logic [12:0]       eval_res;
+      logic [4:0]        w1, w2;
+      logic [2:0]        mpos;
+
+      unique case (row_grp_q)
+        2'd0:    r_idx = k;
+        2'd1:    r_idx = 16 + k;
+        2'd2:    r_idx = 32 + k;
+        default: r_idx = 48 + k;
+      endcase
+
+      sgn_prod = 1'b0;
+      for (int s = 0; s < 8; s++) begin
+        int v_col;
+        logic signed [7:0] lv_cur;
+        logic signed [5:0] e_old;
+        logic signed [8:0] diff;
+        v_col    = LDPC128_ROW_COLS[r_idx][s];
+        lv_cur   = $signed(lv_packed_q[v_col*8 +: 8]);
+        e_old    = $signed(edge_packed_q[(r_idx*8 + s)*6 +: 6]);
+        diff     = $signed({lv_cur[7], lv_cur}) - $signed({{3{e_old[5]}}, e_old});
+        q_ext[s] = clip_s7(diff);
+        q_sgn[s] = q_ext[s][6];
+        q_mag[s] = q_sgn[s] ? (-q_ext[s]) : q_ext[s];
+        sgn_prod = sgn_prod ^ q_sgn[s];
+      end
+
+      eval_res = lnms_row_eval8(
+        q_mag[0], q_mag[1], q_mag[2], q_mag[3],
+        q_mag[4], q_mag[5], q_mag[6], q_mag[7]
+      );
+      w1   = eval_res[12:8];
+      w2   = eval_res[7:3];
+      mpos = eval_res[2:0];
+
+      for (int s = 0; s < 8; s++) begin
+        int v_col;
+        logic              out_sgn;
+        logic [4:0]        out_mag;
+        logic signed [5:0] e_old;
+        logic signed [5:0] e_new;
+        logic signed [7:0] e_delta;
+        v_col   = LDPC128_ROW_COLS[r_idx][s];
+        out_sgn = sgn_prod ^ q_sgn[s];
+        out_mag = (3'(s) == mpos) ? w2 : w1;
+        e_new   = out_sgn ? (-$signed({1'b0, out_mag})) : $signed({1'b0, out_mag});
+        e_old   = $signed(edge_packed_q[(r_idx*8 + s)*6 +: 6]);
+        e_delta = $signed({{2{e_new[5]}}, e_new}) - $signed({{2{e_old[5]}}, e_old});
+        grp_new_edges_comb[(k*8 + s)*6 +: 6] = e_new;
+        dlv_acc[v_col] = dlv_acc[v_col] + e_delta;
+      end
+    end
+
+    for (int v = 0; v < 128; v++) begin
+      logic signed [7:0]  lv_cur;
+      logic signed [10:0] lv_sum;
+      lv_cur = $signed(lv_packed_q[v*8 +: 8]);
+      lv_sum = $signed({{3{lv_cur[7]}}, lv_cur}) + $signed({{3{dlv_acc[v][7]}}, dlv_acc[v]});
+      next_lv_comb[v*8 +: 8] = clip_s8(lv_sum);
+    end
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state_q                  <= LDPC_COLLECT_CB;
@@ -595,16 +419,9 @@ module ccsds_ul_short_ldpc_dec
       iter_cnt_q               <= 5'd0;
       emit_idx_q               <= 4'd0;
       hard_cb_q                <= 128'd0;
-      llr_mag_packed_q         <= '0;
-      row_w1_packed_q          <= '0;
-      row_w2_packed_q          <= '0;
-      row_mpos_packed_q        <= '0;
+      lv_packed_q              <= '0;
+      edge_packed_q            <= '0;
       syn_vec_q                <= 64'd0;
-      vn_score_packed_q        <= '0;
-      unsat_packed_q           <= '0;
-      grp_max_packed_q         <= '0;
-      sgrp_max_packed_q        <= '0;
-      max_score_q              <= -6'sd32;
       info_bits_q              <= 64'd0;
       lfsr_q                   <= LFSR_INIT_ALL_ONES;
       ldpc_tail_detected_pulse <= 1'b0;
@@ -628,112 +445,64 @@ module ccsds_ul_short_ldpc_dec
         LDPC_COLLECT_CB: begin
           if (cb_valid_in) begin
             if (cb_start_pulse) begin
-              lfsr_q <= LFSR_INIT_ALL_ONES;
-            end
-            hard_cb_q[127 - bit_idx_q[6:0]]         <= cb_hard_bit_in;
-            llr_mag_packed_q[bit_idx_q[6:0]*3 +: 3] <= abs_llr3(cb_llr_in);
+              lfsr_q                   <= LFSR_INIT_ALL_ONES;
+              hard_cb_q[127]           <= cb_hard_bit_in;
+              lv_packed_q[0 +: 8]      <= init_lv_from_ch(cb_llr_in, cb_hard_bit_in);
+              edge_packed_q            <= '0;
+              bit_idx_q                <= 8'd1;
+            end else begin
+              hard_cb_q[127 - bit_idx_q[6:0]]        <= cb_hard_bit_in;
+              lv_packed_q[bit_idx_q[6:0]*8 +: 8]     <= init_lv_from_ch(cb_llr_in, cb_hard_bit_in);
 
-            if (bit_idx_q == 8'd63) begin
-              logic [63:0] first64;
-              first64 = {hard_cb_q[127:65], cb_hard_bit_in};
-              if (first64 == CLTU_TAIL_SEQ_LDPC_55) begin
-                ldpc_tail_detected_pulse <= 1'b1;
-                m_axis_tvalid            <= 1'b1;
-                m_axis_tlast             <= 1'b1;
-                m_axis_tdata             <= CLTU_IDLE_FILL_OCTET;
-                bit_idx_q                <= 8'd0;
+              if (bit_idx_q == 8'd63) begin
+                logic [63:0] first64;
+                logic [63:0] tail_diff;
+                logic [6:0]  tail_err_cnt;
+                first64      = {hard_cb_q[127:65], cb_hard_bit_in};
+                tail_diff    = first64 ^ CLTU_TAIL_SEQ_LDPC_55;
+                tail_err_cnt = 7'd0;
+                for (int b = 0; b < 64; b++) begin
+                  tail_err_cnt = tail_err_cnt + {6'd0, tail_diff[b]};
+                end
+                if (tail_err_cnt <= 7'd2) begin
+                  ldpc_tail_detected_pulse <= 1'b1;
+                  m_axis_tvalid            <= 1'b1;
+                  m_axis_tlast             <= 1'b1;
+                  m_axis_tdata             <= CLTU_IDLE_FILL_OCTET;
+                  bit_idx_q                <= 8'd0;
+                end else begin
+                  bit_idx_q <= bit_idx_q + 8'd1;
+                end
+              end else if (bit_idx_q == 8'd127) begin
+                bit_idx_q     <= 8'd0;
+                row_grp_q     <= 2'd0;
+                iter_cnt_q    <= 5'd0;
+                edge_packed_q <= '0;
+                state_q       <= LDPC_LNMS_ROW_PASS;
               end else begin
                 bit_idx_q <= bit_idx_q + 8'd1;
               end
-            end else if (bit_idx_q == 8'd127) begin
-              bit_idx_q  <= 8'd0;
-              row_grp_q  <= 2'd0;
-              iter_cnt_q <= 5'd0;
-              state_q    <= LDPC_OMS_ROW_PASS;
-            end else begin
-              bit_idx_q <= bit_idx_q + 8'd1;
             end
           end
         end
 
-        LDPC_OMS_ROW_PASS: begin
-          // Folded Option 1A Soft-Decision Offset Min-Sum (OMS) Check-Node Pass:
-          // Constant-indexed per-group case branches eliminate 64-way dynamic write decode muxes
+        LDPC_LNMS_ROW_PASS: begin
+          lv_packed_q <= next_lv_comb;
           unique case (row_grp_q)
             2'd0: begin
-              for (int k = 0; k < 16; k++) begin
-                logic [8:0] res;
-                res = oms_row_eval8(
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][0]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][1]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][2]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][3]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][4]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][5]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][6]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[0 + k][7]*3 +: 3]
-                );
-                row_w1_packed_q[(0 + k)*3 +: 3]   <= res[8:6];
-                row_w2_packed_q[(0 + k)*3 +: 3]   <= res[5:3];
-                row_mpos_packed_q[(0 + k)*3 +: 3] <= res[2:0];
-              end
+              edge_packed_q[0*16*8*6 +: 16*8*6] <= grp_new_edges_comb;
               row_grp_q <= 2'd1;
             end
             2'd1: begin
-              for (int k = 0; k < 16; k++) begin
-                logic [8:0] res;
-                res = oms_row_eval8(
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][0]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][1]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][2]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][3]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][4]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][5]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][6]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[16 + k][7]*3 +: 3]
-                );
-                row_w1_packed_q[(16 + k)*3 +: 3]   <= res[8:6];
-                row_w2_packed_q[(16 + k)*3 +: 3]   <= res[5:3];
-                row_mpos_packed_q[(16 + k)*3 +: 3] <= res[2:0];
-              end
+              edge_packed_q[1*16*8*6 +: 16*8*6] <= grp_new_edges_comb;
               row_grp_q <= 2'd2;
             end
             2'd2: begin
-              for (int k = 0; k < 16; k++) begin
-                logic [8:0] res;
-                res = oms_row_eval8(
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][0]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][1]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][2]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][3]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][4]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][5]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][6]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[32 + k][7]*3 +: 3]
-                );
-                row_w1_packed_q[(32 + k)*3 +: 3]   <= res[8:6];
-                row_w2_packed_q[(32 + k)*3 +: 3]   <= res[5:3];
-                row_mpos_packed_q[(32 + k)*3 +: 3] <= res[2:0];
-              end
+              edge_packed_q[2*16*8*6 +: 16*8*6] <= grp_new_edges_comb;
               row_grp_q <= 2'd3;
             end
             default: begin
-              for (int k = 0; k < 16; k++) begin
-                logic [8:0] res;
-                res = oms_row_eval8(
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][0]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][1]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][2]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][3]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][4]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][5]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][6]*3 +: 3],
-                  llr_mag_packed_q[LDPC128_ROW_COLS[48 + k][7]*3 +: 3]
-                );
-                row_w1_packed_q[(48 + k)*3 +: 3]   <= res[8:6];
-                row_w2_packed_q[(48 + k)*3 +: 3]   <= res[5:3];
-                row_mpos_packed_q[(48 + k)*3 +: 3] <= res[2:0];
-              end
+              edge_packed_q[3*16*8*6 +: 16*8*6] <= grp_new_edges_comb;
               row_grp_q <= 2'd0;
               state_q   <= LDPC_EVAL_SYN;
             end
@@ -741,111 +510,36 @@ module ccsds_ul_short_ldpc_dec
         end
 
         LDPC_EVAL_SYN: begin
-          // Stage 1: Evaluate 64 parity checks (weight 8 each = 2 LUT6 levels)
-          for (int r = 0; r < 64; r++) begin
-            syn_vec_q[r] <= ^(hard_cb_q & LDPC128_H_ROW_MASK[r]);
+          logic [127:0] cur_hard;
+          for (int v = 0; v < 128; v++) begin
+            cur_hard[127 - v] = lv_packed_q[v*8 + 7];
           end
-          state_q <= LDPC_CALC_SCORE;
+          hard_cb_q <= cur_hard;
+          for (int r = 0; r < 64; r++) begin
+            syn_vec_q[r] <= ^(cur_hard & LDPC128_H_ROW_MASK[r]);
+          end
+          state_q <= LDPC_CHECK_SYN;
         end
 
-        LDPC_CALC_SCORE: begin
-          // Stage 2: Check syndrome convergence or compute per-variable Soft-OMS score in parallel
+        LDPC_CHECK_SYN: begin
           if (syn_vec_q == 64'd0) begin
             info_bits_q          <= hard_cb_q[127:64];
             emit_idx_q           <= 4'd0;
             ldpc_converged_pulse <= 1'b1;
             state_q              <= LDPC_EMIT_BYTES;
-          end else if (iter_cnt_q == 5'(MAX_ITER)) begin
+          end else if (iter_cnt_q >= 5'(MAX_ITER - 1)) begin
             ldpc_uncorr_abort_pulse <= 1'b1;
             m_axis_tvalid           <= 1'b1;
+            m_axis_tlast            <= 1'b1;
             m_axis_tabort           <= 1'b1;
+            m_axis_tdata            <= CLTU_IDLE_FILL_OCTET;
+            bit_idx_q               <= 8'd0;
             state_q                 <= LDPC_COLLECT_CB;
           end else begin
-            for (int v = 0; v < 128; v++) begin
-              int deg;
-              logic [2:0]        u_cnt;
-              logic signed [5:0] ch_term;
-              logic signed [5:0] e_term [0:4];
-              logic signed [5:0] sc;
-              deg     = (v < 64) ? 5 : 3;
-              u_cnt   = 3'd0;
-              ch_term = -$signed({4'd0, llr_mag_packed_q[v*3 + 1 +: 2]});
-              for (int d = 0; d < 5; d++) begin
-                if (d < deg) begin
-                  logic [5:0] r_idx;
-                  logic [2:0] r_slot;
-                  logic [2:0] w_oms;
-                  r_idx  = LDPC128_COL_IDX[v][d];
-                  r_slot = LDPC128_COL_SLOT[v][d];
-                  w_oms  = (row_mpos_packed_q[r_idx*3 +: 3] == r_slot) ?
-                           row_w2_packed_q[r_idx*3 +: 3] : row_w1_packed_q[r_idx*3 +: 3];
-                  if (syn_vec_q[r_idx]) begin
-                    e_term[d] = $signed({3'd0, w_oms});
-                    u_cnt     = u_cnt + 3'd1;
-                  end else begin
-                    e_term[d] = -$signed({4'd0, w_oms[2:1]});
-                  end
-                end else begin
-                  e_term[d] = 6'sd0;
-                end
-              end
-              sc = ((e_term[0] + e_term[1]) + (e_term[2] + e_term[3])) + (e_term[4] + ch_term);
-              vn_score_packed_q[v*6 +: 6] <= (u_cnt >= 3'd2) ? sc : -6'sd32;
-              unsat_packed_q[v*3 +: 3]    <= u_cnt;
-            end
-            state_q <= LDPC_TREE_MAX_1;
+            iter_cnt_q <= iter_cnt_q + 5'd1;
+            row_grp_q  <= 2'd0;
+            state_q    <= LDPC_LNMS_ROW_PASS;
           end
-        end
-
-        LDPC_TREE_MAX_1: begin
-          // Stage 3A: 2-level binary max-tree per 4-variable group (128 -> 32 groups in parallel)
-          for (int g = 0; g < 32; g++) begin
-            logic signed [5:0] m2_0, m2_1;
-            m2_0 = smax6($signed(vn_score_packed_q[(g*4 + 0)*6 +: 6]), $signed(vn_score_packed_q[(g*4 + 1)*6 +: 6]));
-            m2_1 = smax6($signed(vn_score_packed_q[(g*4 + 2)*6 +: 6]), $signed(vn_score_packed_q[(g*4 + 3)*6 +: 6]));
-            grp_max_packed_q[g*6 +: 6] <= smax6(m2_0, m2_1);
-          end
-          state_q <= LDPC_TREE_MAX_2;
-        end
-
-        LDPC_TREE_MAX_2: begin
-          // Stage 3B: 2-level binary max-tree reducing 32 group maxima to 8 supergroup maxima
-          for (int s = 0; s < 8; s++) begin
-            logic signed [5:0] s2_0, s2_1;
-            s2_0 = smax6($signed(grp_max_packed_q[(s*4 + 0)*6 +: 6]), $signed(grp_max_packed_q[(s*4 + 1)*6 +: 6]));
-            s2_1 = smax6($signed(grp_max_packed_q[(s*4 + 2)*6 +: 6]), $signed(grp_max_packed_q[(s*4 + 3)*6 +: 6]));
-            sgrp_max_packed_q[s*6 +: 6] <= smax6(s2_0, s2_1);
-          end
-          state_q <= LDPC_TREE_MAX_3;
-        end
-
-        LDPC_TREE_MAX_3: begin
-          // Stage 3C: 3-level binary max-tree reducing 8 supergroup maxima to global max_score_q
-          logic signed [5:0] n4 [0:3];
-          logic signed [5:0] n2 [0:1];
-          for (int i = 0; i < 4; i++) begin
-            n4[i] = smax6($signed(sgrp_max_packed_q[(2*i)*6 +: 6]), $signed(sgrp_max_packed_q[(2*i + 1)*6 +: 6]));
-          end
-          for (int i = 0; i < 2; i++) begin
-            n2[i] = smax6(n4[2*i], n4[2*i + 1]);
-          end
-          max_score_q <= smax6(n2[0], n2[1]);
-          state_q     <= LDPC_FLIP_BITS;
-        end
-
-        LDPC_FLIP_BITS: begin
-          // Stage 4: Flip variable nodes achieving maximum Soft-OMS inversion score
-          for (int v = 0; v < 128; v++) begin
-            logic [2:0]        u_cnt;
-            logic signed [5:0] sc;
-            u_cnt = unsat_packed_q[v*3 +: 3];
-            sc    = $signed(vn_score_packed_q[v*6 +: 6]);
-            if ((u_cnt >= 3'd2) && (sc == max_score_q)) begin
-              hard_cb_q[127 - v] <= ~hard_cb_q[127 - v];
-            end
-          end
-          iter_cnt_q <= iter_cnt_q + 5'd1;
-          state_q    <= LDPC_EVAL_SYN;
         end
 
         LDPC_EMIT_BYTES: begin

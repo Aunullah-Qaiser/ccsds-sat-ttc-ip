@@ -1,6 +1,6 @@
 // =============================================================================
 // File Name   : ccsds_sat_ttc_bd_wrapper.v
-// Project     : CCSDS-SAT-TTC-IP (v2.40.3)
+// Project     : CCSDS-SAT-TTC-IP (v2.41.0)
 // Target      : Xilinx Zynq-7000 XC7Z035IFBG676-2L (ADRV9361-Z7035 SOM + BOB)
 // Tool        : AMD / Xilinx Vivado 2026.1.1 IP Integrator (Block Design)
 // Description : Verilog-2001 Module Reference Wrapper around ccsds_sat_ttc_top.sv.
@@ -135,6 +135,7 @@ module ccsds_sat_ttc_bd_wrapper #(
   output wire signed [IQ_BUS_WIDTH-1:0] tx_i_dac_out,
   output wire signed [IQ_BUS_WIDTH-1:0] tx_q_dac_out,
   output wire                    tx_iq_valid_out,
+  input  wire                    tx_iq_ready_in,
 
   // ---------------------------------------------------------------------------
   // 6. Optional CADU Monitor Tap (Non-AXI Naming for ILA Probing) & Status
@@ -240,6 +241,7 @@ module ccsds_sat_ttc_bd_wrapper #(
     .tx_i_dac_out           (tx_i_dac_out),
     .tx_q_dac_out           (tx_q_dac_out),
     .tx_iq_valid_out        (tx_iq_valid_out),
+    .tx_iq_ready_in         (tx_iq_ready_in),
 
     .hcpd_obc_reset_pulse   (hcpd_obc_reset_pulse),
     .hcpd_safe_mode_force   (hcpd_safe_mode_force),

@@ -8,9 +8,10 @@
 //                 - Independent Uplink Rx (clk / rst_n) and Downlink Tx
 //                   (clk_tx / rst_tx_n) clock domains with zero shared mutable
 //                   state (Fix P0-4)
-//                 - 64-Entry Security Association (SA) Table protected by
-//                   (39,32) Hsiao SECDED ECC with single-bit scrub & double-
-//                   bit fault abort
+//                 - 64-Entry Security Association (SA) Table inferred as
+//                   distributed LUTRAM (`sa_seq_ram`) with a 64-bit reset-clean
+//                   validity bitmap (`sa_init_bm_q`) and (39,32) Hsiao SECDED
+//                   ECC with single-bit scrub & double-bit fault abort
 //                 - 32-bit Monotonic Anti-Replay Sequence Number Validator
 //                 - Iterative 1-Round-Per-Clock Synthesizable NIST FIPS-197
 //                   AES-128 Counter-Mode (AES-128-CTR) & Authenticated Tag
@@ -35,7 +36,8 @@
 module ccsds_sdls_engine
   import ccsds_pkg::*;
 #(
-  parameter int unsigned NUM_SAS = 64
+  parameter int unsigned NUM_SAS         = 64,
+  parameter bit          SYNC_TX_CFG_CDC = 1'b0
 ) (
   input  logic         clk,
   input  logic         rst_n,
@@ -61,6 +63,7 @@ module ccsds_sdls_engine
   input  logic [7:0]   s_axis_rx_tdata,
   input  logic         s_axis_rx_tlast,
   input  logic         rx_frame_is_type_bc,
+  input  logic         rx_abort_in = 1'b0,
 
   output logic         m_axis_rx_tvalid,
   input  logic         m_axis_rx_tready,
@@ -71,6 +74,7 @@ module ccsds_sdls_engine
   output logic         sdls_auth_done_pulse,
   output logic         sdls_auth_ok,
   output logic [15:0]  rx_active_spi_out,
+  output logic [3:0]   rx_state_dbg_out,
   output logic         sa_secded_single_err_pulse,
   output logic         sa_secded_double_err_pulse,
 
@@ -243,8 +247,14 @@ module ccsds_sdls_engine
     end
   endfunction
 
-  logic [38:0] sa_seq_ram [0:NUM_SAS-1];
-  logic [15:0] sa_spi_ram [0:NUM_SAS-1];
+  // Dedicated Distributed LUTRAM for 64-Entry Security Association Sequence Table
+  (* ram_style = "distributed" *) logic [38:0] sa_seq_ram [0:NUM_SAS-1];
+  (* ram_style = "distributed" *) logic [15:0] sa_spi_ram [0:NUM_SAS-1];
+  logic [NUM_SAS-1:0] sa_init_bm_q;
+  logic               sa_seq_wr_en;
+  logic [5:0]         sa_seq_wr_addr;
+  logic [38:0]        sa_seq_wr_data;
+  logic               sa_commit_seq_en;
 
   // ---------------------------------------------------------------------------
   // 3. Uplink Rx SDLS Decryptor & 1B/16B Lookahead MAC/GCM Tag Stripper (clk)
@@ -290,6 +300,7 @@ module ccsds_sdls_engine
   logic [127:0]   rx_rcvd_tag128_q;
 
   assign rx_active_spi_out = rx_spi_q;
+  assign rx_state_dbg_out  = rx_state_q;
   assign s_axis_rx_tready  = m_axis_rx_tready &&
                              (rx_state_q != RX_SDLS_AES_WAIT) &&
                              (rx_state_q != RX_SDLS_GHASH_AAD) &&
@@ -297,12 +308,36 @@ module ccsds_sdls_engine
                              (rx_state_q != RX_SDLS_GCM_LEN_INIT) &&
                              (rx_state_q != RX_SDLS_GCM_LEN_GHASH);
 
+  always_comb begin
+    sa_commit_seq_en = 1'b0;
+    if (rx_state_q == RX_SDLS_BODY && s_axis_rx_tvalid && s_axis_rx_tready &&
+        !sdls_gcm_mode_cfg && s_axis_rx_tlast) begin
+      sa_commit_seq_en = (s_axis_rx_tdata == rx_running_tag_q) && rx_replay_ok_q;
+    end else if (rx_state_q == RX_SDLS_GCM_LEN_GHASH && (rx_ghash_step_q == 5'd31) && m_axis_rx_tready) begin
+      logic [127:0] nxt_z_c, nxt_v_c;
+      ghash_step_4bit(rx_ghash_y_q, rx_ghash_v_q, rx_ghash_x_q[127:124], nxt_z_c, nxt_v_c);
+      sa_commit_seq_en = ((nxt_z_c ^ rx_ek_j0_q) == rx_rcvd_tag128_q) && rx_replay_ok_q;
+    end
+
+    sa_seq_wr_en   = sa_wr_en || sa_commit_seq_en;
+    sa_seq_wr_addr = sa_wr_en ? sa_wr_addr : rx_spi_q[5:0];
+    sa_seq_wr_data = sa_wr_en ? {calc_ecc39(sa_wr_seq_low), sa_wr_seq_low}
+                              : {calc_ecc39(rx_seq_q + 32'd1), rx_seq_q + 32'd1};
+  end
+
+  // Dedicated Single-Write-Port Distributed LUTRAM Inference Block (Zero Async-Clear Flip-Flops)
+  always_ff @(posedge clk) begin
+    if (sa_wr_en) begin
+      sa_spi_ram[sa_wr_addr] <= sa_wr_spi;
+    end
+    if (sa_seq_wr_en) begin
+      sa_seq_ram[sa_seq_wr_addr] <= sa_seq_wr_data;
+    end
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      for (int i = 0; i < NUM_SAS; i++) begin
-        sa_seq_ram[i] <= {calc_ecc39(32'd0), 32'd0};
-        sa_spi_ram[i] <= 16'(i);
-      end
+      sa_init_bm_q               <= '0;
       rx_state_q                 <= RX_SDLS_IDLE;
       rx_hdr_idx_q               <= 3'd0;
       rx_spi_q                   <= 16'd0;
@@ -344,12 +379,16 @@ module ccsds_sdls_engine
         m_axis_rx_tlast  <= 1'b0;
       end
 
-      if (sa_wr_en) begin
-        sa_spi_ram[sa_wr_addr] <= sa_wr_spi;
-        sa_seq_ram[sa_wr_addr] <= {calc_ecc39(sa_wr_seq_low), sa_wr_seq_low};
+      if (sa_seq_wr_en) begin
+        sa_init_bm_q[sa_seq_wr_addr] <= 1'b1;
       end
 
-      case (rx_state_q)
+      if (rx_abort_in) begin
+        rx_state_q       <= RX_SDLS_IDLE;
+        rx_prev_valid_q  <= 1'b0;
+        rx_win_cnt_q     <= 5'd0;
+        rx_hdr_idx_q     <= 3'd0;
+      end else case (rx_state_q)
         RX_SDLS_IDLE: begin
           if (s_axis_rx_tvalid && s_axis_rx_tready) begin
             if (!sdls_en_cfg || (rx_frame_is_type_bc && !bc_require_sdls_cfg)) begin
@@ -405,7 +444,8 @@ module ccsds_sdls_engine
                   logic        overall_p;
                   full_seq  = {rx_seq_q[31:8], s_axis_rx_tdata};
                   rx_seq_q  <= full_seq;
-                  raw_sa    = sa_seq_ram[rx_spi_q[5:0]];
+                  raw_sa    = sa_init_bm_q[rx_spi_q[5:0]] ? sa_seq_ram[rx_spi_q[5:0]]
+                                                          : {calc_ecc39(32'd0), 32'd0};
                   re_ecc    = calc_ecc39(raw_sa[31:0]);
                   syn       = raw_sa[37:32] ^ re_ecc[5:0];
                   overall_p = ^raw_sa;
@@ -504,11 +544,8 @@ module ccsds_sdls_engine
                 end
                 sdls_auth_done_pulse <= 1'b1;
                 sdls_auth_ok         <= tag_match;
-                if (tag_match) begin
-                  sa_seq_ram[rx_spi_q[5:0]] <= {calc_ecc39(rx_seq_q + 32'd1), rx_seq_q + 32'd1};
-                end
-                rx_prev_valid_q <= 1'b0;
-                rx_state_q      <= RX_SDLS_IDLE;
+                rx_prev_valid_q      <= 1'b0;
+                rx_state_q           <= RX_SDLS_IDLE;
               end else begin
                 logic [7:0]  ks;
                 logic [7:0]  pt;
@@ -660,11 +697,8 @@ module ccsds_sdls_engine
             end
             sdls_auth_done_pulse <= 1'b1;
             sdls_auth_ok         <= tag_match;
-            if (tag_match) begin
-              sa_seq_ram[rx_spi_q[5:0]] <= {calc_ecc39(rx_seq_q + 32'd1), rx_seq_q + 32'd1};
-            end
-            rx_prev_valid_q <= 1'b0;
-            rx_state_q      <= RX_SDLS_IDLE;
+            rx_prev_valid_q      <= 1'b0;
+            rx_state_q           <= RX_SDLS_IDLE;
           end
         end
 
@@ -713,11 +747,47 @@ module ccsds_sdls_engine
   logic [63:0]    tx_cipher_bits_q;
   logic [127:0]   tx_gcm_tag128_q;
 
+  logic         tx_sdls_en_s;
+  logic         tx_sdls_gcm_mode_s;
+  logic [127:0] tx_master_key128_s;
+  (* ASYNC_REG = "TRUE" *) logic         tx_sdls_en_meta_q,  tx_sdls_en_sync_q;
+  (* ASYNC_REG = "TRUE" *) logic         tx_sdls_gcm_meta_q, tx_sdls_gcm_sync_q;
+  (* ASYNC_REG = "TRUE" *) logic [127:0] tx_mkey128_meta_q,  tx_mkey128_sync_q;
+
+  generate
+    if (SYNC_TX_CFG_CDC) begin : g_tx_cfg_cdc
+      always_ff @(posedge clk_tx or negedge rst_tx_n) begin
+        if (!rst_tx_n) begin
+          tx_sdls_en_meta_q  <= 1'b0;
+          tx_sdls_en_sync_q  <= 1'b0;
+          tx_sdls_gcm_meta_q <= 1'b0;
+          tx_sdls_gcm_sync_q <= 1'b0;
+          tx_mkey128_meta_q  <= 128'h10111213_14151617_18191A1B_1C1D1E1F;
+          tx_mkey128_sync_q  <= 128'h10111213_14151617_18191A1B_1C1D1E1F;
+        end else begin
+          tx_sdls_en_meta_q  <= sdls_en_cfg;
+          tx_sdls_en_sync_q  <= tx_sdls_en_meta_q;
+          tx_sdls_gcm_meta_q <= sdls_gcm_mode_cfg;
+          tx_sdls_gcm_sync_q <= tx_sdls_gcm_meta_q;
+          tx_mkey128_meta_q  <= master_key_cfg[127:0];
+          tx_mkey128_sync_q  <= tx_mkey128_meta_q;
+        end
+      end
+      assign tx_sdls_en_s       = tx_sdls_en_sync_q;
+      assign tx_sdls_gcm_mode_s = tx_sdls_gcm_sync_q;
+      assign tx_master_key128_s = tx_mkey128_sync_q;
+    end else begin : g_no_tx_cfg_cdc
+      assign tx_sdls_en_s       = sdls_en_cfg;
+      assign tx_sdls_gcm_mode_s = sdls_gcm_mode_cfg;
+      assign tx_master_key128_s = master_key_cfg[127:0];
+    end
+  endgenerate
+
   logic tx_out_ready;
   assign tx_out_ready = !m_axis_tx_tvalid || m_axis_tx_tready;
 
   always_comb begin
-    if (!sdls_en_cfg) begin
+    if (!tx_sdls_en_s) begin
       s_axis_tx_tready = tx_out_ready;
     end else begin
       s_axis_tx_tready = (tx_state_q == TX_SDLS_IDLE || tx_state_q == TX_SDLS_BODY) && tx_out_ready;
@@ -757,7 +827,7 @@ module ccsds_sdls_engine
         m_axis_tx_tlast  <= 1'b0;
       end
 
-      if (!sdls_en_cfg) begin
+      if (!tx_sdls_en_s) begin
         if (s_axis_tx_tvalid && tx_out_ready) begin
           m_axis_tx_tvalid <= 1'b1;
           m_axis_tx_tdata  <= s_axis_tx_tdata;
@@ -777,14 +847,14 @@ module ccsds_sdls_engine
               tx_cipher_bits_q <= 64'd0;
               tx_running_tag_q <= tx_default_spi_cfg[15:8] ^ tx_default_spi_cfg[7:0] ^
                                   tx_seq_cnt_q[7:0] ^ 8'h5A;
-              if (sdls_gcm_mode_cfg) begin
+              if (tx_sdls_gcm_mode_s) begin
                 tx_aes_phase_q <= 2'd0;
-                tx_aes_state_q <= 128'd0 ^ master_key_cfg[127:0];
+                tx_aes_state_q <= 128'd0 ^ tx_master_key128_s;
               end else begin
                 tx_aes_phase_q <= 2'd2;
-                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd0) ^ master_key_cfg[127:0];
+                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd0) ^ tx_master_key128_s;
               end
-              tx_aes_rk_q      <= master_key_cfg[127:0];
+              tx_aes_rk_q      <= tx_master_key128_s;
               tx_aes_round_q   <= 4'd1;
               tx_state_q       <= TX_SDLS_HDR;
             end
@@ -821,21 +891,21 @@ module ccsds_sdls_engine
             tx_aes_state_q <= nxt_st;
             tx_aes_rk_q    <= nxt_rk;
             if (tx_aes_round_q == 4'd10) begin
-              if (sdls_gcm_mode_cfg && (tx_aes_phase_q == 2'd0)) begin
+              if (tx_sdls_gcm_mode_s && (tx_aes_phase_q == 2'd0)) begin
                 tx_ghash_h_q   <= nxt_st;
                 tx_aes_phase_q <= 2'd1;
-                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd1) ^ master_key_cfg[127:0];
-                tx_aes_rk_q    <= master_key_cfg[127:0];
+                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd1) ^ tx_master_key128_s;
+                tx_aes_rk_q    <= tx_master_key128_s;
                 tx_aes_round_q <= 4'd1;
-              end else if (sdls_gcm_mode_cfg && (tx_aes_phase_q == 2'd1)) begin
+              end else if (tx_sdls_gcm_mode_s && (tx_aes_phase_q == 2'd1)) begin
                 tx_ek_j0_q     <= nxt_st;
                 tx_aes_phase_q <= 2'd2;
-                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd2) ^ master_key_cfg[127:0];
-                tx_aes_rk_q    <= master_key_cfg[127:0];
+                tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, 16'd2) ^ tx_master_key128_s;
+                tx_aes_rk_q    <= tx_master_key128_s;
                 tx_aes_round_q <= 4'd1;
               end else begin
                 tx_ks_block_q <= nxt_st;
-                if (sdls_gcm_mode_cfg && (tx_hdr_idx_q == 3'd6)) begin
+                if (tx_sdls_gcm_mode_s && (tx_hdr_idx_q == 3'd6)) begin
                   tx_ghash_y_q    <= 128'd0;
                   tx_ghash_x_q    <= {tx_default_spi_cfg, tx_seq_cnt_q, 80'd0};
                   tx_ghash_v_q    <= tx_ghash_h_q;
@@ -915,7 +985,7 @@ module ccsds_sdls_engine
               tx_byte_idx_q    <= nxt_idx;
               if (s_axis_tx_tlast) begin
                 tx_tag_idx_q <= 4'd0;
-                if (!sdls_gcm_mode_cfg) begin
+                if (!tx_sdls_gcm_mode_s) begin
                   tx_state_q <= TX_SDLS_TAG;
                 end else begin
                   logic [127:0] last_ct_blk;
@@ -934,20 +1004,20 @@ module ccsds_sdls_engine
                   tx_state_q      <= TX_SDLS_GCM_LEN_INIT;
                 end
               end else if (tx_byte_idx_q[3:0] == 4'd15) begin
-                if (sdls_gcm_mode_cfg) begin
+                if (tx_sdls_gcm_mode_s) begin
                   logic [127:0] full_ct_blk;
                   full_ct_blk     = {tx_ct_blk_q[127:8], c_byte};
                   tx_ghash_x_q    <= tx_ghash_y_q ^ full_ct_blk;
                   tx_ghash_y_q    <= 128'd0;
                   tx_ghash_v_q    <= tx_ghash_h_q;
                   tx_ghash_step_q <= 5'd0;
-                  tx_aes_state_q  <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, {4'd0, nxt_idx[15:4]} + 16'd2) ^ master_key_cfg[127:0];
-                  tx_aes_rk_q     <= master_key_cfg[127:0];
+                  tx_aes_state_q  <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, {4'd0, nxt_idx[15:4]} + 16'd2) ^ tx_master_key128_s;
+                  tx_aes_rk_q     <= tx_master_key128_s;
                   tx_aes_round_q  <= 4'd1;
                   tx_state_q      <= TX_SDLS_GCM_BLK_GHASH;
                 end else begin
-                  tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, {4'd0, nxt_idx[15:4]}) ^ master_key_cfg[127:0];
-                  tx_aes_rk_q    <= master_key_cfg[127:0];
+                  tx_aes_state_q <= format_aes_ctr_block(tx_default_spi_cfg, tx_seq_cnt_q, {4'd0, nxt_idx[15:4]}) ^ tx_master_key128_s;
+                  tx_aes_rk_q    <= tx_master_key128_s;
                   tx_aes_round_q <= 4'd1;
                   tx_state_q     <= TX_SDLS_AES_WAIT;
                 end
@@ -1014,7 +1084,7 @@ module ccsds_sdls_engine
           TX_SDLS_TAG: begin
             if (tx_out_ready) begin
               m_axis_tx_tvalid <= 1'b1;
-              if (!sdls_gcm_mode_cfg) begin
+              if (!tx_sdls_gcm_mode_s) begin
                 m_axis_tx_tdata <= tx_running_tag_q;
                 m_axis_tx_tlast <= 1'b1;
                 tx_seq_cnt_q    <= tx_seq_cnt_q + 32'd1;
