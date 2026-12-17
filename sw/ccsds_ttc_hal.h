@@ -68,7 +68,7 @@ extern "C" {
 #define CCSDS_REG_LINK_DEBUG_MON     0x58U /**< RO: Live Link-Layer Debug Telemetry */
 #define CCSDS_REG_PREAMBLE_CFG       0x54U /**< RW: [7:0]=UL_PREAMBLE_OCTETS, [15:8]=DL_PREAMBLE_OCTETS */
 #define CCSDS_REG_RX_FREQ_INIT_CFG   0x5CU /**< RW: [15:0]=Signed Q16 RX NCO Frequency Seed (v2.42.3) */
-#define CCSDS_REG_RS_EDAC_MON        0x60U /**< RO: [15:0]=EGSE RS Corr Cnt, [16]=CarrierLock, [17]=SymbolLock */
+#define CCSDS_REG_RS_EDAC_MON        0x60U /**< RO: [15:0]=EGSE RS Corr Cnt, [16]=CarrierLock, [17]=SymbolLock, [18]=CmdLossRecovery */
 #define CCSDS_REG_RX_FREQ_EST_MON    0x64U /**< RO: [15:0]=Signed Q16 Latched RX NCO CFO Estimate (22.89 Hz/LSB) */
 
 /* Legacy macro aliases for source compatibility */

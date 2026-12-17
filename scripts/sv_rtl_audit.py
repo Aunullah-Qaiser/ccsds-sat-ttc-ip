@@ -453,6 +453,29 @@ def run_audit(rtl_dir: Path) -> Tuple[bool, List[Dict[str, object]]]:
                 by_file[fname]["errors"].append(se)  # type: ignore
                 by_file[fname]["passed"] = False
 
+    # Rule 7: Unused input port sweep across synthesizable RTL modules
+    by_file_r7 = {str(r["file"]): r for r in reports}
+    for p in sv_files:
+        if not p.name.startswith("ccsds_") or p.name == "ccsds_pkg.sv":
+            continue
+        clean = file_cleans[p.name]
+        for mm in re.finditer(r"\bmodule\s+(\w+)(.*?)\bendmodule\b", clean, re.DOTALL):
+            mname, mfull = mm.group(1), mm.group(0)
+            mports = parse_module_ports(mfull).get(mname, {})
+            hdr_m = re.search(r"\bmodule\s+\w+\b.*?\)\s*;", mfull, re.DOTALL)
+            if not hdr_m:
+                continue
+            body = mfull[hdr_m.end():]
+            unused_in = [
+                pname for pname, (pdir, _, _) in mports.items()
+                if pdir == "input" and not re.search(rf"\b{re.escape(pname)}\b", body)
+            ]
+            if unused_in:
+                by_file_r7[p.name]["errors"].append(  # type: ignore
+                    f"{p.name}: Module '{mname}' has unused input port(s): {unused_in}"
+                )
+                by_file_r7[p.name]["passed"] = False
+
     # Ensure ccsds_pkg.sv is first in report list so struct_widths is at index 0
     reports.sort(key=lambda r: (0 if r["file"] == "ccsds_pkg.sv" else 1, str(r["file"])))
     all_passed = all(bool(r["passed"]) for r in reports) and len(sv_files) > 0

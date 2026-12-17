@@ -717,7 +717,9 @@ module ccsds_prox1_session_copp
             spdu_word_final = {rx_spdu_data_q[23:0], s_link_rx_tdata};
             rx_byte_cnt_q   <= 9'd0;
 
-            if (s_link_rx_crc_ok && (rx_hdr_parsed.tfvn == 2'b10)) begin
+            if (s_link_rx_crc_ok && (rx_hdr_parsed.tfvn == 2'b10) &&
+                (rx_hdr_parsed.src_dst_id ? (rx_hdr_parsed.scid == cfg_local_scid)
+                                          : (rx_hdr_parsed.scid == cfg_remote_scid))) begin
               if (rx_hdr_parsed.pdu_type_id == 1'b0) begin
                 // User Data U-Frame: forward to u_rx_copp for V(R) / QoS check
                 rx_plcw_hdr_q    <= rx_hdr_parsed;
@@ -985,6 +987,7 @@ module ccsds_prox1_session_copp
                 default: begin
                   // Final Hail step: REPORT REQUEST (PCID 0 & 1 PLCW Req)
                   tx_spdu_dir_q <= {8'h00, 1'b0, 1'b0, ~cfg_pcid, cfg_pcid, 1'b0, DIR_REPORT_REQ};
+                  hail_step_q   <= 3'd0;
                   state_q       <= hail_ack_seen_q ? S_DATA_ACTIVE : S_HAIL_WAIT;
                   hail_timer_q  <= 16'd0;
                 end

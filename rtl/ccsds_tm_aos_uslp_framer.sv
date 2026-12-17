@@ -248,7 +248,7 @@ module ccsds_tm_aos_uslp_framer
                   eh.ctrl_cmd_flag    = 1'b0;
                   eh.rsvd_spare       = 2'b00;
                   eh.ocf_flag         = ocf_en_cfg;
-                  eh.vcf_cnt_len      = 3'd1;
+                  eh.vcf_cnt_len      = (uslp_vcf_cnt_len_cfg == 3'd0) ? 3'd0 : 3'd1;
                   th.tfdf_constr_rule = 3'b000;
                   th.up_id            = (s_axis_tfdf_fhp == TM_FHP_OID_IDLE_FRAME) ? 5'b11111 : uslp_upid_cfg;
                   th.fhp_or_lvo       = {5'b00000, s_axis_tfdf_fhp};

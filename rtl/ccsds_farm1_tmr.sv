@@ -19,7 +19,7 @@ module ccsds_farm1_tmr
   import ccsds_pkg::*;
 #(
   parameter int unsigned NUM_VC          = DEFAULT_NUM_VC,
-  parameter int unsigned CMD_LOSS_CYCLES = 256
+  parameter logic [47:0] CMD_LOSS_CYCLES = 48'd1_382_400_000_000 // 24 h @ 16 MHz clk_tc_safe
 ) (
   input  logic               clk,
   input  logic               rst_n,
@@ -60,7 +60,7 @@ module ccsds_farm1_tmr
 
   logic [$clog2(NUM_VC)-1:0] scrub_vc_q;
   logic [$clog2(NUM_VC)-1:0] rr_vc_q;
-  logic [31:0]               cmd_loss_cnt_q;
+  logic [47:0]               cmd_loss_cnt_q;
   logic                      cmd_loss_expired;
 
   assign cmd_loss_expired      = (cmd_loss_cnt_q >= CMD_LOSS_CYCLES);
@@ -127,7 +127,7 @@ module ccsds_farm1_tmr
       end
       scrub_vc_q              <= '0;
       rr_vc_q                 <= '0;
-      cmd_loss_cnt_q          <= 32'd0;
+      cmd_loss_cnt_q          <= 48'd0;
       farm_accept_pulse       <= 1'b0;
       farm_reject_pulse       <= 1'b0;
       clcw_scheduled_out      <= '0;
@@ -141,9 +141,9 @@ module ccsds_farm1_tmr
 
       // Auth-independent Command-Loss Watchdog: resets ONLY on valid authenticated frame
       if (frame_done_pulse && frame_crc_ok && (!sdls_en || sdls_auth_ok)) begin
-        cmd_loss_cnt_q <= 32'd0;
+        cmd_loss_cnt_q <= 48'd0;
       end else if (cmd_loss_cnt_q < CMD_LOSS_CYCLES) begin
-        cmd_loss_cnt_q <= cmd_loss_cnt_q + 32'd1;
+        cmd_loss_cnt_q <= cmd_loss_cnt_q + 48'd1;
       end
 
       // 1. Background TMR Scrubbing across VCs (Audit R2-7)

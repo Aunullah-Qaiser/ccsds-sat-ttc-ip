@@ -60,7 +60,8 @@ case "${STAGE}" in
   10) TB_TOP="tb_stage10_full_matrix_link_stress";       TB_SRC="tb/tb_stage10_full_matrix_link_stress.sv" ;;
   11) TB_TOP="tb_stage11_top_to_top_rf_link";            TB_SRC="tb/tb_stage11_top_to_top_rf_link.sv" ;;
   12) TB_TOP="tb_stage12_space_channel_loopback";        TB_SRC="tb/tb_stage12_space_channel_loopback.sv" ;;
-  *) echo "Unknown STAGE=${STAGE} (expected 2..12)"; exit 1 ;;
+  neg|tb_negative_audit) TB_TOP="tb_negative_audit";     TB_SRC="tb/tb_negative_audit.sv" ;;
+  *) echo "Unknown STAGE=${STAGE} (expected 2..12 or neg/tb_negative_audit)"; exit 1 ;;
 esac
 
 mkdir -p sim_waves
@@ -94,8 +95,8 @@ case "${SIM}" in
       -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE -Wno-PINCONNECTEMPTY \
       --top-module "${TB_TOP}" "${RTL_SRCS[@]}" "${TB_SRC}"
     "./obj_dir/V${TB_TOP}" | tee "sim_waves/${TB_TOP}_sim.log"
-    if grep -Eq "Fatal:|%Error" "sim_waves/${TB_TOP}_sim.log"; then
-      echo "[CCSDS-SIM FAIL] Simulation reported Fatal/Error in ${TB_TOP}"
+    if grep -Eq "Fatal:|%Error|ERROR:|\[FAIL\]|\[NEG-AUDIT\] FAIL" "sim_waves/${TB_TOP}_sim.log"; then
+      echo "[CCSDS-SIM FAIL] Simulation reported Fatal/Error/FAIL in ${TB_TOP}"
       exit 1
     fi
     ;;
@@ -111,8 +112,8 @@ case "${SIM}" in
       xelab -timescale 1ns/1ps -debug typical "${TB_TOP}" -s "${TB_TOP}_sim"
       xsim "${TB_TOP}_sim" -R | tee "sim_waves/${TB_TOP}_sim.log"
     fi
-    if grep -Eq "Fatal:|ERROR:" "sim_waves/${TB_TOP}_sim.log"; then
-      echo "[CCSDS-SIM FAIL] Vivado xsim reported Fatal/ERROR in ${TB_TOP}"
+    if grep -Eq "Fatal:|ERROR:|\[FAIL\]|\[NEG-AUDIT\] FAIL" "sim_waves/${TB_TOP}_sim.log"; then
+      echo "[CCSDS-SIM FAIL] Vivado xsim reported Fatal/ERROR/FAIL in ${TB_TOP}"
       exit 1
     fi
     ;;
@@ -120,14 +121,14 @@ case "${SIM}" in
     vlib work
     vlog -sv +incdir+rtl "${RTL_SRCS[@]}" "${TB_SRC}"
     vsim -c -do "run -all; quit -f" "work.${TB_TOP}" | tee "sim_waves/${TB_TOP}_sim.log"
-    if grep -Eq "Fatal:|\\*\\* Error:" "sim_waves/${TB_TOP}_sim.log"; then
+    if grep -Eq "Fatal:|\\*\\* Error:|ERROR:|\\[FAIL\\]|\\[NEG-AUDIT\\] FAIL" "sim_waves/${TB_TOP}_sim.log"; then
       exit 1
     fi
     ;;
   icarus)
     iverilog -g2012 -I rtl -s "${TB_TOP}" -o "obj_${TB_TOP}.vvp" "${RTL_SRCS[@]}" "${TB_SRC}"
     vvp "obj_${TB_TOP}.vvp" | tee "sim_waves/${TB_TOP}_sim.log"
-    if grep -Eq "Fatal:|ERROR:" "sim_waves/${TB_TOP}_sim.log"; then
+    if grep -Eq "Fatal:|ERROR:|\[FAIL\]|\[NEG-AUDIT\] FAIL" "sim_waves/${TB_TOP}_sim.log"; then
       exit 1
     fi
     ;;

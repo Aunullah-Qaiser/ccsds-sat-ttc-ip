@@ -66,6 +66,7 @@ module ccsds_axi_lite_csr
   input  logic [15:0] rs_corr_cnt_in    = 16'd0,
   input  logic        phy_carrier_lock_in = 1'b0,
   input  logic        phy_symbol_lock_in  = 1'b0,
+  input  logic        cmd_loss_recovery_in = 1'b0,
   input  logic signed [15:0] rx_freq_est_in          = 16'sd0,
   input  logic [31:0]        sa_rd_seq_in            = 32'd0,
   input  logic [15:0]        agc_gain_q8_in          = 16'd256,
@@ -510,7 +511,7 @@ module ccsds_axi_lite_csr
           6'h15: s_axi_rdata <= {16'd0, dl_preamble_octets_q, ul_preamble_octets_q};
           6'h16: s_axi_rdata <= link_debug_mon_in;
           6'h17: s_axi_rdata <= {{16{rx_freq_init_q[15]}}, rx_freq_init_q};
-          6'h18: s_axi_rdata <= {14'd0, phy_symbol_lock_in, phy_carrier_lock_in, rs_corr_cnt_in};
+          6'h18: s_axi_rdata <= {13'd0, cmd_loss_recovery_in, phy_symbol_lock_in, phy_carrier_lock_in, rs_corr_cnt_in};
           6'h19: s_axi_rdata <= {{16{rx_freq_est_in[15]}}, rx_freq_est_in};
           6'h1A: s_axi_rdata <= sa_rd_seq_in; // 0x68 REG_SDLS_SA_SEQ_READBACK
           6'h1B: s_axi_rdata <= reg_phy_fec_ext_q; // 0x6C REG_PHY_FEC_EXT_CFG

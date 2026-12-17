@@ -69,6 +69,7 @@ module ccsds_ul_short_ldpc_enc
   logic [2:0]   sub_bit_q;
   logic [7:0]   cur_byte_q;
   logic [7:0]   out_byte_q;
+  logic         in_last_q;
   logic [7:0]   lfsr_q;
   logic [255:0] gen_row_q;
   logic [255:0] par_acc_q;
@@ -133,7 +134,7 @@ module ccsds_ul_short_ldpc_enc
   assign par_bits_lim   = mode512_q ? 9'd255 : 9'd63;
 
   assign s_axis_tready = (state_q == ENC_IDLE) ||
-                         ((state_q == ENC_INFO_BIT) && (sub_bit_q == 3'd7) &&
+                         ((state_q == ENC_INFO_BIT) && !in_last_q && (sub_bit_q == 3'd7) &&
                           (bit_cnt_q < info_bits_lim) && out_can_accept);
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -144,6 +145,7 @@ module ccsds_ul_short_ldpc_enc
       sub_bit_q     <= 3'd0;
       cur_byte_q    <= 8'h00;
       out_byte_q    <= 8'h00;
+      in_last_q     <= 1'b0;
       lfsr_q        <= LFSR_INIT_ALL_ONES;
       gen_row_q     <= 256'd0;
       par_acc_q     <= 256'd0;
@@ -172,6 +174,7 @@ module ccsds_ul_short_ldpc_enc
             mode512_q  <= ldpc_mode_512_en;
             cur_byte_q <= eff_b;
             out_byte_q <= eff_b;
+            in_last_q  <= s_axis_tlast;
             lfsr_q     <= next_tc_lfsr_byte(LFSR_INIT_ALL_ONES);
             gen_row_q  <= load_base_row(2'd0, ldpc_mode_512_en);
             par_acc_q  <= 256'd0;
@@ -206,6 +209,7 @@ module ccsds_ul_short_ldpc_enc
               // All info bits processed -> transition to parity shift-out
               bit_cnt_q <= 9'd0;
               sub_bit_q <= 3'd0;
+              in_last_q <= 1'b0;
               state_q   <= ENC_PAR_OUT;
             end else begin
               // Update circulant generator row (reload on block boundary, else rotate right by 1)
@@ -218,12 +222,16 @@ module ccsds_ul_short_ldpc_enc
               end
 
               if (sub_bit_q == 3'd7) begin
-                if (s_axis_tvalid) begin
-                  logic [7:0] pn_b, eff_b;
+                if (in_last_q || s_axis_tvalid) begin
+                  logic [7:0] pn_b, raw_b, eff_b;
                   pn_b       = tc_rand_en ? get_tc_pn_byte(lfsr_q) : 8'h00;
-                  eff_b      = s_axis_tdata ^ pn_b;
+                  raw_b      = in_last_q ? 8'h00 : s_axis_tdata;
+                  eff_b      = raw_b ^ pn_b;
                   cur_byte_q <= eff_b;
                   out_byte_q <= eff_b;
+                  if (!in_last_q) begin
+                    in_last_q <= s_axis_tlast;
+                  end
                   lfsr_q     <= next_tc_lfsr_byte(lfsr_q);
                   bit_cnt_q  <= nxt_cnt;
                   sub_bit_q  <= 3'd0;

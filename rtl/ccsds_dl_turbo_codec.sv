@@ -109,6 +109,7 @@ module ccsds_dl_turbo_enc #(
   logic [10:0] byte_wr_q;
   logic [2:0]  sub_bit_q;
   logic [7:0]  in_byte_q;
+  logic        in_last_q;
 
   // Step & zero-multiplier CCSDS interleaver registers
   logic [13:0] step_q;      // 0 .. K_BITS+3
@@ -165,6 +166,7 @@ module ccsds_dl_turbo_enc #(
       byte_wr_q   <= 11'd0;
       sub_bit_q   <= 3'd0;
       in_byte_q   <= 8'h00;
+      in_last_q   <= 1'b0;
       step_q      <= 14'd0;
       ilv_i_q     <= 2'd0;
       ilv_j_q     <= 11'd0;
@@ -191,6 +193,7 @@ module ccsds_dl_turbo_enc #(
               rate_lat_q <= rate_cfg;
             end
             in_byte_q <= s_axis_tdata;
+            in_last_q <= s_axis_tlast;
             sub_bit_q <= 3'd0;
             st_q      <= ENC_LOAD_BITS;
           end
@@ -210,7 +213,13 @@ module ccsds_dl_turbo_enc #(
               pj_mod_q  <= 11'd0;
               sr_a_q    <= 4'd0;
               sr_b_q    <= 4'd0;
+              in_last_q <= 1'b0;
               st_q      <= ENC_RD_MEM;
+            end else if (in_last_q) begin
+              // Early TLAST: zero-pad remaining systematic bytes into u_mem
+              byte_wr_q <= byte_wr_q + 11'd1;
+              in_byte_q <= 8'h00;
+              sub_bit_q <= 3'd0;
             end else begin
               byte_wr_q <= byte_wr_q + 11'd1;
               st_q      <= ENC_LOAD;

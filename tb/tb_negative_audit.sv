@@ -161,7 +161,12 @@ module tb_negative_audit;
   logic               hcpd_rejected;
   logic               hcpd_seu_corr;
 
-  ccsds_farm1_tmr u_dut_farm1 (
+  logic               farm_cmd_loss_rec;
+  logic               hcpd_cmd_loss_rec;
+
+  ccsds_farm1_tmr #(
+    .CMD_LOSS_CYCLES (48'd256)
+  ) u_dut_farm1 (
     .clk                    (clk),
     .rst_n                  (rst_n),
     .sdls_en                (farm_sdls_en),
@@ -187,10 +192,12 @@ module tb_negative_audit;
     .clcw_scheduled_out     (farm_clcw),
     .clcw_valid_pulse       (farm_clcw_vld),
     .tmr_seu_corrected_pulse(farm_seu_corr),
-    .cmd_loss_recovery_out  ()
+    .cmd_loss_recovery_out  (farm_cmd_loss_rec)
   );
 
-  ccsds_hcpd_ctrl u_dut_hcpd (
+  ccsds_hcpd_ctrl #(
+    .CMD_LOSS_CYCLES (48'd256)
+  ) u_dut_hcpd (
     .clk                         (clk),
     .rst_n                       (rst_n),
     .hcpd_en_cfg                 (1'b1),
@@ -208,7 +215,8 @@ module tb_negative_audit;
     .hcpd_pulse_out              (hcpd_pulse_out),
     .hcpd_fired_pulse            (hcpd_fired),
     .hcpd_rejected_pulse         (hcpd_rejected),
-    .hcpd_tmr_seu_corrected_pulse(hcpd_seu_corr)
+    .hcpd_tmr_seu_corrected_pulse(hcpd_seu_corr),
+    .cmd_loss_recovery_out       (hcpd_cmd_loss_rec)
   );
 
   // Helper: deterministic 32-bit xorshift PRNG for zero-mean AWGN stimulus
@@ -484,7 +492,7 @@ module tb_negative_audit;
     tc_frame_done        = 1'b1;
     @(posedge clk);
     #1;
-    if (!farm_clcw.lockout) t6_locked_out = 1'b0; // Must remain locked out pre-timeout!
+    if (!farm_clcw.lockout || farm_cmd_loss_rec || hcpd_cmd_loss_rec) t6_locked_out = 1'b0; // Must remain locked out & recovery inactive pre-timeout!
     tc_frame_done        = 1'b0;
     @(posedge clk);
 
@@ -524,7 +532,7 @@ module tb_negative_audit;
     tc_frame_done        = 1'b1;
     @(posedge clk);
     #1;
-    if (!farm_clcw.lockout) t6_recovered = 1'b1;
+    if (!farm_clcw.lockout && farm_cmd_loss_rec && hcpd_cmd_loss_rec) t6_recovered = 1'b1;
     report_result(
       "T6_FARM1_HCPD_SDLS_DESYNC_RECOVERY",
       t6_locked_out && t6_recovered,

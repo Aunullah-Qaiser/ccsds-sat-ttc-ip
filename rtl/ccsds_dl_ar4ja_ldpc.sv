@@ -144,10 +144,11 @@ module ccsds_dl_ar4ja_ldpc_enc (
   logic [6:0]    byte_cnt_q;    // 0..127
   logic [2:0]    bit_cnt_q;     // 0..7
   logic [7:0]    cur_byte_q;
+  logic          in_last_q;
   logic [1023:0] par_acc_q;
   logic [1023:0] circ_row_q;
 
-  assign s_axis_tready = (st_q == ST_RX_BYTE) && (!m_axis_tvalid || m_axis_tready);
+  assign s_axis_tready = (st_q == ST_RX_BYTE) && !in_last_q && (!m_axis_tvalid || m_axis_tready);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -155,6 +156,7 @@ module ccsds_dl_ar4ja_ldpc_enc (
       byte_cnt_q    <= 7'd0;
       bit_cnt_q     <= 3'd0;
       cur_byte_q    <= 8'h00;
+      in_last_q     <= 1'b0;
       par_acc_q     <= 1024'd0;
       circ_row_q    <= 1024'd0;
       m_axis_tdata  <= 8'h00;
@@ -168,12 +170,17 @@ module ccsds_dl_ar4ja_ldpc_enc (
 
       unique case (st_q)
         ST_RX_BYTE: begin
-          if (s_axis_tvalid && (!m_axis_tvalid || m_axis_tready)) begin
-            // Stream systematic byte immediately
-            m_axis_tdata  <= s_axis_tdata;
+          if ((in_last_q || s_axis_tvalid) && (!m_axis_tvalid || m_axis_tready)) begin
+            logic [7:0] eff_b;
+            eff_b = in_last_q ? 8'h00 : s_axis_tdata;
+            // Stream systematic byte immediately (zero-pad on early TLAST)
+            m_axis_tdata  <= eff_b;
             m_axis_tvalid <= 1'b1;
             m_axis_tlast  <= 1'b0;
-            cur_byte_q    <= s_axis_tdata;
+            cur_byte_q    <= eff_b;
+            if (!in_last_q) begin
+              in_last_q <= s_axis_tlast;
+            end
             bit_cnt_q     <= 3'd0;
 
             if (byte_cnt_q == 7'd0) begin
@@ -196,6 +203,7 @@ module ccsds_dl_ar4ja_ldpc_enc (
           if (bit_cnt_q == 3'd7) begin
             if (byte_cnt_q == 7'd127) begin
               byte_cnt_q <= 7'd0;
+              in_last_q  <= 1'b0;
               st_q       <= ST_EMIT_PAR;
             end else begin
               byte_cnt_q <= byte_cnt_q + 7'd1;

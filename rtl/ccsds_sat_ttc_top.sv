@@ -29,7 +29,8 @@ module ccsds_sat_ttc_top
   parameter int unsigned ROLE_MODE      = 0,
   parameter bit          ENABLE_SDLS    = 1'b1,
   parameter bit          ENABLE_UL_LDPC = 1'b1,
-  parameter int unsigned IQ_BUS_WIDTH   = 16
+  parameter int unsigned IQ_BUS_WIDTH    = 16,
+  parameter logic [47:0] CMD_LOSS_CYCLES = 48'd1_382_400_000_000
 ) (
   input  logic               clk_sys,
   input  logic               clk_tc_safe,
@@ -623,6 +624,11 @@ module ccsds_sat_ttc_top
     end
   end
 
+  logic farm_cmd_loss_rec_tc;
+  logic hcpd_cmd_loss_rec_tc;
+  logic cmd_loss_rec_tc_q;
+  (* ASYNC_REG = "TRUE" *) logic cmd_loss_rec_sys_meta_q, cmd_loss_rec_sys_sync_q;
+
   ccsds_axi_lite_csr u_csr (
     .clk                         (clk_sys),
     .rst_n                       (rst_sys_n),
@@ -660,6 +666,7 @@ module ccsds_sat_ttc_top
     .rs_corr_cnt_in              ((ROLE_MODE == 1) ? egse_rs_corr_cnt_sys : 16'd0),
     .phy_carrier_lock_in         (phy_car_lock_sys_sync_q),
     .phy_symbol_lock_in          (phy_sym_lock_sys_sync_q),
+    .cmd_loss_recovery_in        (cmd_loss_rec_sys_sync_q),
     .rx_freq_est_in              (phy_freq_est_sys_sync_q),
     .sa_rd_seq_in                (sa_rd_seq_snap_sys_q),
     .agc_gain_q8_in              (phy_agc_gain_sys_sync_q),
@@ -1611,7 +1618,26 @@ module ccsds_sat_ttc_top
     end
   end
 
-  ccsds_farm1_tmr u_farm1 (
+  always_ff @(posedge clk_tc_safe or negedge rst_tc_n) begin
+    if (!rst_tc_n) begin
+      cmd_loss_rec_tc_q <= 1'b0;
+    end else begin
+      cmd_loss_rec_tc_q <= farm_cmd_loss_rec_tc || hcpd_cmd_loss_rec_tc;
+    end
+  end
+  always_ff @(posedge clk_sys or negedge rst_sys_n) begin
+    if (!rst_sys_n) begin
+      cmd_loss_rec_sys_meta_q <= 1'b0;
+      cmd_loss_rec_sys_sync_q <= 1'b0;
+    end else begin
+      cmd_loss_rec_sys_meta_q <= cmd_loss_rec_tc_q;
+      cmd_loss_rec_sys_sync_q <= cmd_loss_rec_sys_meta_q;
+    end
+  end
+
+  ccsds_farm1_tmr #(
+    .CMD_LOSS_CYCLES (CMD_LOSS_CYCLES)
+  ) u_farm1 (
     .clk                     (clk_tc_safe),
     .rst_n                   (rst_tc_n),
     .sdls_en                 (sdls_en_tc_sync_q),
@@ -1637,7 +1663,7 @@ module ccsds_sat_ttc_top
     .clcw_scheduled_out      (clcw_scheduled_tc),
     .clcw_valid_pulse        (clcw_valid_pulse_tc),
     .tmr_seu_corrected_pulse (farm_tmr_seu_pulse),
-    .cmd_loss_recovery_out   ()
+    .cmd_loss_recovery_out   (farm_cmd_loss_rec_tc)
   );
 
   // Closed-loop 4-phase toggle-handshake snapshot for SA sequence readback (CSR 0x68)
@@ -1763,7 +1789,9 @@ module ccsds_sat_ttc_top
   logic       hcpd_fired_unused;
   logic       hcpd_rejected_unused;
 
-  ccsds_hcpd_ctrl u_hcpd (
+  ccsds_hcpd_ctrl #(
+    .CMD_LOSS_CYCLES (CMD_LOSS_CYCLES)
+  ) u_hcpd (
     .clk                          (clk_tc_safe),
     .rst_n                        (rst_tc_n),
     .hcpd_en_cfg                  (1'b1),
@@ -1781,7 +1809,8 @@ module ccsds_sat_ttc_top
     .hcpd_pulse_out               (hcpd_pulse_bus),
     .hcpd_fired_pulse             (hcpd_fired_unused),
     .hcpd_rejected_pulse          (hcpd_rejected_unused),
-    .hcpd_tmr_seu_corrected_pulse (hcpd_tmr_seu_pulse)
+    .hcpd_tmr_seu_corrected_pulse (hcpd_tmr_seu_pulse),
+    .cmd_loss_recovery_out        (hcpd_cmd_loss_rec_tc)
   );
 
   // Register TMR-voted HCPD pulse bus on clk_tc_safe before external/GPIO CDC (clears CDC-10)

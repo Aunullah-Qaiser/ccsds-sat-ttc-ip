@@ -25,7 +25,7 @@
 module ccsds_hcpd_ctrl
   import ccsds_pkg::*;
 #(
-  parameter int unsigned CMD_LOSS_CYCLES = 256
+  parameter logic [47:0] CMD_LOSS_CYCLES = 48'd1_382_400_000_000 // 24 h @ 16 MHz clk_tc_safe
 ) (
   input  logic               clk,
   input  logic               rst_n,
@@ -52,15 +52,17 @@ module ccsds_hcpd_ctrl
   output logic [7:0]         hcpd_pulse_out,
   output logic               hcpd_fired_pulse,
   output logic               hcpd_rejected_pulse,
-  output logic               hcpd_tmr_seu_corrected_pulse
+  output logic               hcpd_tmr_seu_corrected_pulse,
+  output logic               cmd_loss_recovery_out
 );
 
   logic [63:0] cmd_shift_q;
   logic [3:0]  byte_cnt_q;
-  logic [31:0] cmd_loss_cnt_q;
+  logic [47:0] cmd_loss_cnt_q;
   logic        cmd_loss_expired;
 
-  assign cmd_loss_expired = (cmd_loss_cnt_q >= CMD_LOSS_CYCLES);
+  assign cmd_loss_expired      = (cmd_loss_cnt_q >= CMD_LOSS_CYCLES);
+  assign cmd_loss_recovery_out = sdls_en_cfg && cmd_loss_expired;
 
   (* syn_preserve = 1, dont_touch = "true" *) logic [15:0] pulse_timer_tmr [0:2];
   (* syn_preserve = 1, dont_touch = "true" *) logic [7:0]  active_mask_tmr [0:2];
@@ -113,7 +115,7 @@ module ccsds_hcpd_ctrl
     if (!rst_n) begin
       cmd_shift_q                  <= 64'd0;
       byte_cnt_q                   <= 4'd0;
-      cmd_loss_cnt_q               <= 32'd0;
+      cmd_loss_cnt_q               <= 48'd0;
       for (int r = 0; r < 3; r++) begin
         pulse_timer_tmr[r] <= 16'd0;
         active_mask_tmr[r] <= 8'h00;
@@ -128,9 +130,9 @@ module ccsds_hcpd_ctrl
 
       // Auth-independent Command-Loss Watchdog: resets ONLY on valid authenticated frame
       if (frame_done_pulse && frame_crc_ok && (!sdls_en_cfg || sdls_auth_ok)) begin
-        cmd_loss_cnt_q <= 32'd0;
+        cmd_loss_cnt_q <= 48'd0;
       end else if (cmd_loss_cnt_q < CMD_LOSS_CYCLES) begin
-        cmd_loss_cnt_q <= cmd_loss_cnt_q + 32'd1;
+        cmd_loss_cnt_q <= cmd_loss_cnt_q + 48'd1;
       end
 
       if (hcpd_seu_inject_en) begin
