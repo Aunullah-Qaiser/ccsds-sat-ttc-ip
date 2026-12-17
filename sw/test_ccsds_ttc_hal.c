@@ -36,7 +36,7 @@ int main(void)
     cfg_in.scid_10b           = 0x155U;
     cfg_in.uslp_scid_16b      = 0x4255U;
     cfg_in.proto_mode         = CCSDS_PROTO_USLP;
-    cfg_in.fec_mode           = CCSDS_FEC_TURBO_R1_4;
+    cfg_in.fec_mode           = CCSDS_FEC_CONCAT_RS_CNV;
     cfg_in.mod_mode           = CCSDS_MOD_QPSK;
     cfg_in.line_code          = CCSDS_LINE_NRZ_M;
     cfg_in.ocf_en             = true;
@@ -65,7 +65,7 @@ int main(void)
     assert(cfg_out.scid_10b          == 0x155U);
     assert(cfg_out.uslp_scid_16b     == 0x4255U);
     assert(cfg_out.proto_mode        == CCSDS_PROTO_USLP);
-    assert(cfg_out.fec_mode          == CCSDS_FEC_TURBO_R1_4);
+    assert(cfg_out.fec_mode          == CCSDS_FEC_CONCAT_RS_CNV);
     assert(cfg_out.ocf_en            == true);
     assert(cfg_out.fecf_en           == true);
     assert(cfg_out.fecf_crc32        == true);
@@ -155,6 +155,19 @@ int main(void)
     for (uint32_t i = 0U; i < 8U; i++) {
         assert(ccsds_ttc_hal_reg_read(&dev, CCSDS_REG_SDLS_KEY_0 + (i * 4U)) == test_key[i]);
     }
+    /* Verify unsupported FEC modes (Turbo, AR4JA LDPC, UL LDPC-512) are rejected */
+    bad_cfg = cfg_in;
+    bad_cfg.fec_mode = CCSDS_FEC_TURBO_R1_4;
+    assert(ccsds_ttc_hal_configure(&dev, &bad_cfg) == CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT);
+    bad_cfg.fec_mode = CCSDS_FEC_LDPC_AR4JA_12;
+    assert(ccsds_ttc_hal_configure(&dev, &bad_cfg) == CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT);
+    bad_cfg.fec_mode = CCSDS_FEC_LDPC_UL_512;
+    assert(ccsds_ttc_hal_configure(&dev, &bad_cfg) == CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT);
+
+    /* Verify SA index > 7 (full 64-SA range 0..63) encodes all 6 address bits */
+    assert(ccsds_ttc_hal_provision_sdls_sa(&dev, 42U, 0x002AU, 0x00000200UL, 0x002AU) == CCSDS_HAL_OK);
+    assert(ccsds_ttc_hal_reg_read(&dev, CCSDS_REG_SDLS_SA_CTRL) == ((1UL << 31U) | (42UL << 16U) | 0x002AU));
+
     assert(ccsds_ttc_hal_provision_sdls_sa(&dev, 2U, 0x0042U, 0x00000100UL, 0x0042U) == CCSDS_HAL_OK);
     assert(ccsds_ttc_hal_reg_read(&dev, CCSDS_REG_SDLS_SA_SPI)  == 0x00000042UL);
     assert(ccsds_ttc_hal_reg_read(&dev, CCSDS_REG_SDLS_SA_SEQ)  == 0x00000100UL);

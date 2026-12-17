@@ -60,40 +60,47 @@ int ccsds_ttc_hal_validate_config(const ccsds_ttc_config_t *cfg)
         return CCSDS_HAL_ERR_GARDNER_REQUIRES_4SPS;
     }
 
-    /* Rule 4 (CCSDS 131.0-B-5 / 231.0-B-4 / 211.0-B-6): Protocol vs. FEC Gating */
+    /* Rule 4 (CCSDS 131.0-B-5 / 231.0-B-4 / 211.0-B-6): Protocol vs. Verified Hardware FEC Gating */
+    /* Reject unimplemented FEC modes globally: DL Turbo, DL AR4JA LDPC, and UL LDPC(512,256)    */
+    if ((cfg->fec_mode == CCSDS_FEC_LDPC_UL_512) ||
+        ((cfg->fec_mode >= CCSDS_FEC_TURBO_R1_2) && (cfg->fec_mode <= CCSDS_FEC_LDPC_AR4JA_45))) {
+        return CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT;
+    }
+
     switch (cfg->proto_mode) {
         case CCSDS_PROTO_TC:
-            /* Uplink TC only allows NONE, BCH(63,56), or Short-LDPC(128,64)/(512,256) */
+            /* Uplink TC allows NONE, BCH(63,56), or Short-LDPC(128,64) */
             if ((cfg->fec_mode != CCSDS_FEC_NONE)        &&
                 (cfg->fec_mode != CCSDS_FEC_BCH_63_56)   &&
-                (cfg->fec_mode != CCSDS_FEC_LDPC_UL_128) &&
-                (cfg->fec_mode != CCSDS_FEC_LDPC_UL_512)) {
+                (cfg->fec_mode != CCSDS_FEC_LDPC_UL_128)) {
                 return CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT;
             }
             break;
 
         case CCSDS_PROTO_TM:
         case CCSDS_PROTO_AOS:
-            /* Downlink TM/AOS forbids Uplink-only BCH(63,56) and Short-LDPC(128/512) */
-            if ((cfg->fec_mode == CCSDS_FEC_BCH_63_56)   ||
-                (cfg->fec_mode == CCSDS_FEC_LDPC_UL_128) ||
-                (cfg->fec_mode == CCSDS_FEC_LDPC_UL_512)) {
+            /* Downlink TM/AOS allows NONE, Conv(K=7,r=1/2), RS(255,223), or Concatenated RS+Conv */
+            if ((cfg->fec_mode != CCSDS_FEC_NONE)         &&
+                (cfg->fec_mode != CCSDS_FEC_CONV_K7_R1_2) &&
+                (cfg->fec_mode != CCSDS_FEC_RS_255_223)   &&
+                (cfg->fec_mode != CCSDS_FEC_CONCAT_RS_CNV)) {
                 return CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT;
             }
             break;
 
         case CCSDS_PROTO_PROX1:
-            /* Proximity-1 only allows NONE, Conv(K=7,r=1/2), or LDPC */
-            if ((cfg->fec_mode == CCSDS_FEC_BCH_63_56)     ||
-                (cfg->fec_mode == CCSDS_FEC_RS_255_223)    ||
-                (cfg->fec_mode == CCSDS_FEC_CONCAT_RS_CNV) ||
-                ((cfg->fec_mode >= CCSDS_FEC_TURBO_R1_2) && (cfg->fec_mode <= CCSDS_FEC_TURBO_R1_6))) {
+            /* Proximity-1 allows NONE or Conv(K=7,r=1/2) in current verified RTL */
+            if ((cfg->fec_mode != CCSDS_FEC_NONE) &&
+                (cfg->fec_mode != CCSDS_FEC_CONV_K7_R1_2)) {
                 return CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT;
             }
             break;
 
         case CCSDS_PROTO_USLP:
-            /* USLP is unified bidirectional and supports both Uplink & Downlink FECs */
+            /* USLP supports all verified Uplink & Downlink FECs (NONE, BCH, LDPC-128, Conv, RS, RS+Conv) */
+            if (cfg->fec_mode > CCSDS_FEC_LDPC_UL_128) {
+                return CCSDS_HAL_ERR_PROTO_FEC_INCOMPAT;
+            }
             break;
 
         default:

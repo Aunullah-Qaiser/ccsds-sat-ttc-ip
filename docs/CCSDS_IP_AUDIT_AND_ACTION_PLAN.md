@@ -67,3 +67,23 @@ All 14 items from the initial deep-dive RTL and verification audit were resolved
   - *Remediation (`v2.39.1`):* Documented explicit `clk_rd` vs. `clk_wr` port groupings in `ccsds_cdc_fifo_ecc.sv` and renamed the active overflow signals in `ccsds_sat_ttc_top.sv` to `rx_phy_fifo_ovf_pulse` and `tx_phy_fifo_ovf_pulse`.
 - **Finding 4 (`docs/CCSDS_IP_AUDIT_AND_ACTION_PLAN.md` & `scripts/sync_from_gdrive.py` — Audit Traceability & Universal Sync Bundle Decoder):**
   - *Remediation (`v2.39.1`):* Updated `docs/CCSDS_IP_AUDIT_AND_ACTION_PLAN.md` through `v2.39.1` and enhanced `scripts/sync_from_gdrive.py` to natively decode `files_zlib_b64` strings as well as dictionary-formatted `files` entries (`base64`, `zlib_base64`, and `utf-8`).
+
+## 7. Fifth Independent Audit, Red-First Negative Verification & Stage 2 CDC Hardening (`v2.43.75`–`v2.43.77`)
+
+### A. Red-First Negative & Retraction Audit (`v2.43.75`, `tb/tb_negative_audit.sv`)
+All 6 independent-review failure modes were first proven **0/6 PASS (6/6 FAIL)** on the pre-fix baseline, then fixed and verified **6/6 PASS** post-fix (plus Gear-1 non-FLL Costas acquisition gain restore for Stage 10 `MATRIX-1B` and Stage 12 `CFG-1B`):
+1. **PN Ranging (`rtl/ccsds_pn_ranging.sv`):** Replaced instantaneous 1-chip lock with 1024-chip integrate-and-dump correlators (`ACC_W = $bits(rx_chip_sample_in) + $clog2(INTEG_CHIPS) + 1`) and serial phase search; eliminates false lock on AWGN and retracts lock on signal drop.
+2. **FOP-1 CLCW Guard, TX Limit & Lockout Halt (`rtl/ccsds_fop1_engine.sv`):** Added modular window guard `(report_value - nnr_q) <= (vs_q - nnr_q)`, CLCW `control_word_type == 0` check, bounded retransmission limit, and immediate transmission halt on `lockout == 1`.
+3. **Uplink LDPC(512,256) Explicit Abort (`rtl/ccsds_ul_short_ldpc_dec.sv`):** Explicitly asserts `ldpc_abort_pulse` when `ldpc_mode_512_en == 1` instead of silently aliasing to Short-LDPC(128,64).
+4. **FARM-1 / HCPD / SDLS Recovery Watchdog (`rtl/ccsds_farm1_tmr.sv`, `rtl/ccsds_hcpd_ctrl.sv`, `rtl/ccsds_sdls_engine.sv`, `rtl/ccsds_axi_lite_csr.sv`):** Added `CMD_LOSS` recovery watchdog driven strictly by time since last accepted frame (ungated by auth state) and CSR `0x68` (`REG_SDLS_SA_RD_SEQ`) readback for ground anti-replay re-sync.
+
+### B. Stage 2 Zynq-7035 Post-Route Timing Closure & CDC Hardening (`v2.43.75`–`v2.43.76`)
+- **Post-Route Timing (`v2.43.75`, `xc7z035ifbg676-2L`):** 100% MET (`WNS +0.371 ns`, `WHS +0.050 ns`, `WPWS +1.600 ns`, `0 / 143,371` failing endpoints, `0` latches, `0` Methodology Critical Warnings, `48.29%` LUTs, `12.94%` FFs, `1.60%` BRAM, `5.33%` DSP).
+- **CDC Bit-Tearing & `spi_miso` Fixes (`v2.43.76`):**
+  - Replaced raw 32-bit 2-FF `sa_rd_seq` (`clk_tc_safe -> clk_sys`) in `rtl/ccsds_sat_ttc_top.sv` with a closed-loop 4-phase toggle-handshake snapshot.
+  - Added 2-FF `ASYNC_REG` synchronizer on `spi_miso` (clears `CDC-1` Critical) and closed-loop 4-phase atomic snapshot banks for `clk_adc_iq -> clk_sys` HIL telemetry and `l_clk -> clk_sys` LVDS counters/IQ/noise in `board_support/adrv9361_z7035/ad9361_lvds_if_bridge.v` (clears 16 live multi-bit `CDC-6` bit-tearing paths).
+
+### C. Capability Truth-Table & 64-SA Provisioning Alignment (`v2.43.77`)
+- **Full 64-SA Provisioning (`rtl/ccsds_sat_ttc_top.sv`):** Replaced the 8-entry modulo-8-aliased SA provisioning buffer (`csr_sa_wr_addr[2:0]`) with an 8-deep full-6-bit FIFO preserving `csr_sa_wr_addr[5:0]` across all 64 SAs (`0..63`).
+- **Verified FEC Gating (`sw/ccsds_ttc_hal.c`, `sw/test_ccsds_ttc_hal.c`, `rtl/ccsds_dl_turbo_ldpc_enc.sv`):** `ccsds_ttc_hal_validate_config()` now explicitly rejects unimplemented modes (`CCSDS_FEC_LDPC_UL_512`, `CCSDS_FEC_TURBO_*`, `CCSDS_FEC_LDPC_AR4JA_*`) across all protocols, permitting only verified hardware FECs: Uplink `BCH(63,56)` and `Short-LDPC(128,64)`; Downlink `RS(255,223)`, `Conv(K=7,r=1/2)`, and `Concatenated RS+Conv`.
+- **SDLS Key Width Clarity (`sw/ccsds_ttc_hal.h`):** Documented `SDLS_KEY_0..3` (`[127:0]`) as the active NIST FIPS-197 AES-128-CTR/GCM key and `SDLS_KEY_4..7` (`[255:128]`) as reserved for future AES-256 expansion.

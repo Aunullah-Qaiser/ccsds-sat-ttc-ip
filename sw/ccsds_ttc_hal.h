@@ -22,7 +22,7 @@
  *   - 0x1C : FAULT_ERR_CNTS     (RO/W1C) [15:0]=Uncorr FEC/CRC/Pkt Err Cnt, [31:16]=SDLS MAC Err Cnt
  *   - 0x20 : LATEST_CLCW_MON    (RO) Latest 32-bit COP-1 CLCW word
  *   - 0x24 : LATEST_PLCW_MON    (RO) Latest 32-bit Proximity-1 PLCW word
- *   - 0x28..0x44 : REG_SDLS_KEY_0..7 (RW) 256-bit SDLS Master Key
+ *   - 0x28..0x44 : REG_SDLS_KEY_0..7 (RW) SDLS Master Key (KEY_0..3 active AES-128; KEY_4..7 reserved)
  *   - 0x48 : REG_SDLS_SA_CTRL   (RW) [15:0]=TX_DEFAULT_SPI, [21:16]=SA_WR_ADDR, [31]=SA_WR_EN
  *   - 0x4C : REG_SDLS_SA_SPI    (RW) [15:0]=SA_WR_SPI
  *   - 0x50 : REG_SDLS_SA_SEQ    (RW) [31:0]=SA_WR_SEQ_LOW
@@ -58,10 +58,10 @@ extern "C" {
 #define CCSDS_REG_SDLS_KEY_1         0x2CU /**< RW: SDLS Master Key[63:32]  */
 #define CCSDS_REG_SDLS_KEY_2         0x30U /**< RW: SDLS Master Key[95:64]  */
 #define CCSDS_REG_SDLS_KEY_3         0x34U /**< RW: SDLS Master Key[127:96] */
-#define CCSDS_REG_SDLS_KEY_4         0x38U /**< RW: SDLS Master Key[159:128] */
-#define CCSDS_REG_SDLS_KEY_5         0x3CU /**< RW: SDLS Master Key[191:160] */
-#define CCSDS_REG_SDLS_KEY_6         0x40U /**< RW: SDLS Master Key[223:192] */
-#define CCSDS_REG_SDLS_KEY_7         0x44U /**< RW: SDLS Master Key[255:224] (MSW) */
+#define CCSDS_REG_SDLS_KEY_4         0x38U /**< RW: Reserved for AES-256 [159:128] (unused by AES-128 engine) */
+#define CCSDS_REG_SDLS_KEY_5         0x3CU /**< RW: Reserved for AES-256 [191:160] (unused by AES-128 engine) */
+#define CCSDS_REG_SDLS_KEY_6         0x40U /**< RW: Reserved for AES-256 [223:192] (unused by AES-128 engine) */
+#define CCSDS_REG_SDLS_KEY_7         0x44U /**< RW: Reserved for AES-256 [255:224] (unused by AES-128 engine) */
 #define CCSDS_REG_SDLS_SA_CTRL       0x48U /**< RW: [15:0]=TX_DEFAULT_SPI, [21:16]=SA_WR_ADDR, [31]=SA_WR_EN */
 #define CCSDS_REG_SDLS_SA_SPI        0x4CU /**< RW: [15:0]=SA_WR_SPI */
 #define CCSDS_REG_SDLS_SA_SEQ        0x50U /**< RW: [31:0]=SA_WR_SEQ_LOW */
