@@ -75,7 +75,7 @@ module tb_stage4_multiprotocol
     .spacecraft_id_cfg        (10'h155),
     .uslp_scid_cfg            (16'h4255),
     .uslp_trunc_frame_len_cfg (16'd25),
-    .uslp_tfdf_3byte_en_cfg   (1'b0),
+    .uslp_tfdf_3byte_en_cfg   (1'b1),
     .fecf_crc32_cfg           (crc32_en_cfg),
     .tc_seg_hdr_present_cfg   (1'b1),
     .s_axis_tdata             (frame_tdata),

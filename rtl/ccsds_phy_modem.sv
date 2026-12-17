@@ -81,7 +81,13 @@ module ccsds_phy_modem
   // 4-Bit Signed Soft-Decision Symbol LLR Output (+7 = strong '1', -7 = strong '0')
   output logic               rx_soft_valid_out,
   output logic signed [3:0]  rx_soft_llr_i_out,
-  output logic signed [3:0]  rx_soft_llr_q_out
+  output logic signed [3:0]  rx_soft_llr_q_out,
+
+  // Phase 5 CCSDS 401.0-B Residual-Carrier PCM/PM & Closed-Loop Digital AGC (default-0)
+  input  logic               pcm_pm_resid_en_cfg = 1'b0,
+  input  logic [1:0]         pcm_pm_mod_idx_cfg  = 2'd1, // 0=0.8rad, 1=1.0rad, 2=1.1rad, 3=1.2rad
+  input  logic               agc_en_cfg          = 1'b0,
+  output logic [15:0]        agc_gain_q8_out
 );
 
   // Nominal Q28 Coherent Turnaround Base FCWs (floor(2^28 * Ratio) per CCSDS 401.0-B-32):
@@ -463,6 +469,13 @@ module ccsds_phy_modem
   logic [18:0]        car_acc_perr_q;
   logic [19:0]        car_acc_sum_q;
   logic signed [5:0]  car_acc_fll_q;
+  // Snapshot registers latch completed 16-symbol block sums before next block overwrites at 100% 1-SPS duty
+  logic [18:0]        car_snap_i_q;
+  logic [18:0]        car_snap_q_q;
+  logic [18:0]        car_snap_diff_q;
+  logic [18:0]        car_snap_perr_q;
+  logic [19:0]        car_snap_sum_q;
+  logic signed [5:0]  car_snap_fll_q;
   logic [6:0]         car_trk_settle_q;
   logic [5:0]         sym_lock_cnt_q;
   logic [15:0]        prev_amp_sum_q;
@@ -475,17 +488,50 @@ module ccsds_phy_modem
   (* ASYNC_REG = "TRUE" *) logic [1:0] line_code_meta_q, line_code_sync_q;
   (* ASYNC_REG = "TRUE" *) logic [1:0] mod_mode_meta_q,  mod_mode_sync_q;
   logic [1:0]         line_code_prev_q, mod_mode_prev_q;
+  logic [2:0]         mode_sync_valid_q;
   logic [1:0]         mod_mode_q, line_code_q;
   logic               srrc_4sps_en_q, pn_ranging_en_q;
   logic               mode_changed;
 
-  assign mode_changed             = (line_code_sync_q != line_code_prev_q) || (mod_mode_sync_q != mod_mode_prev_q);
+  assign mode_changed             = mode_sync_valid_q[2] && ((line_code_sync_q != line_code_prev_q) || (mod_mode_sync_q != mod_mode_prev_q));
   assign carrier_lock_out         = carrier_lock_q;
   assign symbol_lock_out          = symbol_lock_q;
   assign gardner_strobe_phase_out = gardner_phase_q;
   assign tx_nco_fcw_out           = tx_nco_fcw_q;
   assign rx_freq_est_out          = rx_freq_est_latched_q;
   assign wideband_pn_sample_out   = rx_q_in[11:4];
+
+  // Phase 5 CCSDS 401.0-B Residual-Carrier PCM/PM Modulation Index LUT (A = 1024)
+  //   0: beta=0.8 rad (cos=713, sin=735)
+  //   1: beta=1.0 rad (cos=553, sin=862) [CCSDS nominal]
+  //   2: beta=1.1 rad (cos=464, sin=913)
+  //   3: beta=1.2 rad (cos=371, sin=954)
+  logic signed [11:0] pcm_cos_amp, pcm_sin_amp;
+  always_comb begin
+    unique case (pcm_pm_mod_idx_cfg)
+      2'd0:    begin pcm_cos_amp = 12'sd713; pcm_sin_amp = 12'sd735; end
+      2'd1:    begin pcm_cos_amp = 12'sd553; pcm_sin_amp = 12'sd862; end
+      2'd2:    begin pcm_cos_amp = 12'sd464; pcm_sin_amp = 12'sd913; end
+      default: begin pcm_cos_amp = 12'sd371; pcm_sin_amp = 12'sd954; end
+    endcase
+  end
+
+  // Phase 5 Closed-Loop Digital AGC (Q8.8 gain: 0.25x..16.0x = 36 dB dynamic range)
+  logic [15:0]        agc_gain_q8_q;
+  logic [15:0]        agc_env_acc_q;
+  logic signed [11:0] agc_i_q, agc_q_q;
+  logic               agc_valid_q;
+  logic               agc_env_upd_q;
+  logic signed [11:0] rx_i_agc_eff, rx_q_agc_eff;
+  logic               rx_valid_agc_eff;
+
+  assign agc_gain_q8_out  = agc_gain_q8_q;
+  assign rx_i_agc_eff     = agc_en_cfg ? agc_i_q     : rx_i_in;
+  assign rx_q_agc_eff     = agc_en_cfg ? agc_q_q     : rx_q_in;
+  assign rx_valid_agc_eff = agc_en_cfg ? agc_valid_q : rx_iq_valid_in;
+
+  // Phase 5 Residual-Carrier Leaky Carrier Tracker (removes bipolar Q data for linear PLL)
+  logic signed [14:0] res_i_avg_q, res_q_avg_q;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -591,6 +637,14 @@ module ccsds_phy_modem
       rx_squelch_cnt_q    <= 4'd0;
       gardner_hang_cnt_q  <= 5'd0;
       oq_hang_cnt_q       <= 5'd0;
+      agc_gain_q8_q       <= 16'h0100; // 1.0x nominal
+      agc_env_acc_q       <= 16'd16384; // 16 * 1024
+      agc_i_q             <= 12'sd0;
+      agc_q_q             <= 12'sd0;
+      agc_valid_q         <= 1'b0;
+      agc_env_upd_q       <= 1'b0;
+      res_i_avg_q         <= 15'sd0;
+      res_q_avg_q         <= 15'sd0;
       rx_phase_q16        <= 16'd0;
       rx_freq_q16         <= 16'sd0;
       rx_freq_frac_q4     <= 4'd0;
@@ -621,6 +675,12 @@ module ccsds_phy_modem
       car_acc_perr_q      <= 19'd0;
       car_acc_sum_q       <= 20'd0;
       car_acc_fll_q       <= 6'sd0;
+      car_snap_i_q        <= 19'd0;
+      car_snap_q_q        <= 19'd0;
+      car_snap_diff_q     <= 19'd0;
+      car_snap_perr_q     <= 19'd0;
+      car_snap_sum_q      <= 20'd0;
+      car_snap_fll_q      <= 6'sd0;
       car_trk_settle_q    <= 7'd0;
       sym_lock_cnt_q      <= 6'd0;
       prev_amp_sum_q      <= 16'd0;
@@ -636,6 +696,7 @@ module ccsds_phy_modem
       mod_mode_meta_q   <= 2'd0;
       mod_mode_sync_q   <= 2'd0;
       mod_mode_prev_q   <= 2'd0;
+      mode_sync_valid_q <= 3'b000;
       mod_mode_q        <= 2'd0;
       line_code_q       <= 2'd0;
       srrc_4sps_en_q    <= 1'b0;
@@ -667,9 +728,10 @@ module ccsds_phy_modem
       line_code_meta_q <= line_code_cfg;
       line_code_sync_q <= line_code_meta_q;
       line_code_prev_q <= line_code_sync_q;
-      mod_mode_meta_q  <= mod_mode_cfg;
-      mod_mode_sync_q  <= mod_mode_meta_q;
-      mod_mode_prev_q  <= mod_mode_sync_q;
+      mod_mode_meta_q   <= mod_mode_cfg;
+      mod_mode_sync_q   <= mod_mode_meta_q;
+      mod_mode_prev_q   <= mod_mode_sync_q;
+      mode_sync_valid_q <= {mode_sync_valid_q[1:0], 1'b1};
 
       rx_sym_valid_out  <= 1'b0;
       rx_soft_valid_out <= 1'b0;
@@ -699,12 +761,53 @@ module ccsds_phy_modem
       turn_prod_q32 = {32'd0, rx_nco_fcw_q} * turn_ratio_q32;
       tx_nco_fcw_q  <= turn_prod_q32[63:32];
 
+      // Stage AGC (Phase 5): 3-Stage Pipelined Closed-Loop Digital AGC (120 MHz clean)
+      // Stage 1: Gain multiply & saturate (datapath latency unchanged)
+      agc_valid_q   <= 1'b0;
+      agc_env_upd_q <= 1'b0;
+      if (agc_en_cfg && rx_iq_valid_in) begin
+        logic signed [28:0] agc_pi, agc_pq;
+        logic signed [11:0] agc_is, agc_qs;
+        agc_pi      = ($signed({{17{rx_i_in[11]}}, rx_i_in}) * $signed({13'd0, agc_gain_q8_q})) >>> 8;
+        agc_pq      = ($signed({{17{rx_q_in[11]}}, rx_q_in}) * $signed({13'd0, agc_gain_q8_q})) >>> 8;
+        agc_is      = (agc_pi > 29'sd2047) ? 12'sd2047 : ((agc_pi < -29'sd2048) ? -12'sd2048 : agc_pi[11:0]);
+        agc_qs      = (agc_pq > 29'sd2047) ? 12'sd2047 : ((agc_pq < -29'sd2048) ? -12'sd2048 : agc_pq[11:0]);
+        agc_i_q     <= agc_is;
+        agc_q_q     <= agc_qs;
+        agc_valid_q <= 1'b1;
+      end
+      // Stage 2: Envelope detector & leaky accumulator
+      if (agc_en_cfg && agc_valid_q) begin
+        logic [11:0] abs_ai, abs_aq;
+        logic [12:0] env13;
+        abs_ai        = agc_i_q[11] ? (12'd0 - agc_i_q) : agc_i_q;
+        abs_aq        = agc_q_q[11] ? (12'd0 - agc_q_q) : agc_q_q;
+        env13         = (abs_ai >= abs_aq) ? ({1'b0, abs_ai} + {2'b00, abs_aq[11:1]})
+                                           : ({1'b0, abs_aq} + {2'b00, abs_ai[11:1]});
+        agc_env_acc_q <= agc_env_acc_q - {4'd0, agc_env_acc_q[15:4]} + {3'd0, env13};
+        agc_env_upd_q <= 1'b1;
+      end
+      // Stage 3: Proportional error & clamped Q8.8 gain update
+      if (agc_en_cfg && agc_env_upd_q) begin
+        logic signed [15:0] agc_err16, agc_step16;
+        logic signed [17:0] nxt_gain_s18;
+        agc_err16 = 16'sd1024 - $signed({4'd0, agc_env_acc_q[15:4]});
+        if (agc_gain_q8_q >= 16'h0800)      agc_step16 = agc_err16 >>> 3;
+        else if (agc_gain_q8_q >= 16'h0400) agc_step16 = agc_err16 >>> 4;
+        else if (agc_gain_q8_q >= 16'h0200) agc_step16 = agc_err16 >>> 5;
+        else                                agc_step16 = agc_err16 >>> 6;
+        nxt_gain_s18 = $signed({2'b00, agc_gain_q8_q}) + $signed({{2{agc_step16[15]}}, agc_step16});
+        if (nxt_gain_s18 < 18'sd64)         agc_gain_q8_q <= 16'h0040; // 0.25x min
+        else if (nxt_gain_s18 > 18'sd4096)  agc_gain_q8_q <= 16'h1000; // 16.0x max
+        else                                agc_gain_q8_q <= nxt_gain_s18[15:0];
+      end
+
       // Stage A0a (v2.43.52): Pre-SRRC 4-SPS Frequency Mixer LUT lookup & phase accumulator
-      if (rx_iq_valid_in) begin
+      if (rx_valid_agc_eff) begin
         logic [7:0] pre_nco_idx;
         pre_nco_idx    = pre_phase_q18[17:10];
-        pre_a0_i_q     <= rx_i_in;
-        pre_a0_q_q     <= rx_q_in;
+        pre_a0_i_q     <= rx_i_agc_eff;
+        pre_a0_q_q     <= rx_q_agc_eff;
         pre_a0_c_q     <= pre_mix_en ? COS_LUT_Q7[pre_nco_idx] : 9'sd128;
         pre_a0_s_q     <= pre_mix_en ? SIN_LUT_Q7[pre_nco_idx] : 9'sd0;
         pre_a0_valid_q <= 1'b1;
@@ -973,7 +1076,7 @@ module ccsds_phy_modem
       if (srrc_4sps_en_cfg && mf_valid_q && (mf_phase_q == 2'd0) && gardner_skip_strobe_q) begin
         gardner_skip_strobe_q <= 1'b0;
       end
-      b1_strobe_now    = (srrc_4sps_en_cfg ? (mf_valid_q && (mf_phase_q == active_strobe_ph) && !gardner_skip_strobe_q) : rx_iq_valid_in) &&
+      b1_strobe_now    = (srrc_4sps_en_cfg ? (mf_valid_q && (mf_phase_q == active_strobe_ph) && !gardner_skip_strobe_q) : rx_valid_agc_eff) &&
                          !pn_ranging_en_cfg;
       if (b1_strobe_now) begin
         logic signed [13:0] raw_i, raw_q, raw_mid_i, raw_mid_q;
@@ -984,8 +1087,8 @@ module ccsds_phy_modem
         logic signed [21:0] rot_i_p, rot_q_p, rot_mi_p, rot_mq_p;
 
         if (!srrc_4sps_en_cfg) begin
-          raw_i     = $signed({{2{rx_i_in[11]}}, rx_i_in});
-          raw_q     = $signed({{2{rx_q_in[11]}}, rx_q_in});
+          raw_i     = $signed({{2{rx_i_agc_eff[11]}}, rx_i_agc_eff});
+          raw_q     = $signed({{2{rx_q_agc_eff[11]}}, rx_q_agc_eff});
           raw_mid_i = raw_i;
           raw_mid_q = raw_q;
         end else if (!gardner_ted_en_cfg) begin
@@ -1184,17 +1287,36 @@ module ccsds_phy_modem
           ip15      = sym_i[14] ? -sym_i : sym_i;
           qp15      = sym_i[14] ? -sym_q : sym_q;
         end else if (mod_mode_cfg == 2'd3) begin
-          // PCM/PM (v2.43.65): diagonal (+A,+A)/(-A,-A) constellation is 2-way BPSK along 45 deg.
-          // Rotate -45 deg (u=(I+Q)/2, v=(Q-I)/2) for 2-way Costas + 2-way FLL (+3 dB loop SNR, zero 90-deg slips).
-          logic signed [15:0] pcm_sum16, pcm_dif16;
-          logic signed [14:0] pcm_u, pcm_v;
-          pcm_sum16 = {sym_i[14], sym_i} + {sym_q[14], sym_q};
-          pcm_dif16 = {sym_q[14], sym_q} - {sym_i[14], sym_i};
-          pcm_u     = pcm_sum16[15:1];
-          pcm_v     = pcm_dif16[15:1];
-          phase_err = pcm_u[14] ? ~pcm_v : pcm_v;
-          ip15      = pcm_u[14] ? -pcm_u : pcm_u;
-          qp15      = pcm_u[14] ? -pcm_v : pcm_v;
+          if (pcm_pm_resid_en_cfg) begin
+            // Phase 5 CCSDS 401.0-B True Residual-Carrier Linear PLL (Zero 180-deg ambiguity):
+            // Signal is A*cos(beta) + j*A*sin(beta)*d_n. Leaky-averaging (sym_i, sym_q) strips
+            // zero-mean bipolar data d_n to isolate the unmodulated +I residual carrier.
+            logic signed [14:0] res_i_nxt, res_q_nxt;
+            res_i_nxt   = res_i_avg_q - (res_i_avg_q >>> 3) + (sym_i >>> 3);
+            res_q_nxt   = res_q_avg_q - (res_q_avg_q >>> 3) + (sym_q >>> 3);
+            res_i_avg_q <= res_i_nxt;
+            res_q_avg_q <= res_q_nxt;
+            if (res_i_nxt >= 15'sd0) begin
+              phase_err = res_q_nxt;
+            end else begin
+              // Anti-hangup kick out of 180-deg inverted equilibrium toward 0 deg
+              phase_err = (res_q_nxt >= 15'sd0) ? 15'sd1024 : -15'sd1024;
+            end
+            ip15 = res_i_nxt;
+            qp15 = res_q_nxt;
+          end else begin
+            // Legacy PCM/PM (v2.43.65): diagonal (+A,+A)/(-A,-A) constellation is 2-way BPSK along 45 deg.
+            // Rotate -45 deg (u=(I+Q)/2, v=(Q-I)/2) for 2-way Costas + 2-way FLL (+3 dB loop SNR, zero 90-deg slips).
+            logic signed [15:0] pcm_sum16, pcm_dif16;
+            logic signed [14:0] pcm_u, pcm_v;
+            pcm_sum16 = {sym_i[14], sym_i} + {sym_q[14], sym_q};
+            pcm_dif16 = {sym_q[14], sym_q} - {sym_i[14], sym_i};
+            pcm_u     = pcm_sum16[15:1];
+            pcm_v     = pcm_dif16[15:1];
+            phase_err = pcm_u[14] ? ~pcm_v : pcm_v;
+            ip15      = pcm_u[14] ? -pcm_u : pcm_u;
+            qp15      = pcm_u[14] ? -pcm_v : pcm_v;
+          end
         end else begin
           if (oq_4sps_mid_q) begin
             logic oq_i_trans, oq_q_trans;
@@ -1265,10 +1387,14 @@ module ccsds_phy_modem
         //   - If i_derot_mid_q[14] == prev_i_sign_q: sampled EARLY -> delay sampling instant (gardner_mu_q + 1)
         //   - If i_derot_mid_q[14] == i_derot_q[14]: sampled LATE  -> advance sampling instant (gardner_mu_q - 1)
         if (srrc_4sps_en_cfg && gardner_ted_en_cfg && (gardner_win_cnt_q >= 8'd48)) begin
-          if (i_derot_q[14] != prev_i_sign_q) begin
+          logic ted_cur_s, ted_mid_s, ted_prev_s;
+          ted_cur_s  = ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg) ? q_derot_q[14]     : i_derot_q[14];
+          ted_mid_s  = ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg) ? q_derot_mid_q[14] : i_derot_mid_q[14];
+          ted_prev_s = ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg) ? prev_q_sign_q     : prev_i_sign_q;
+          if (ted_cur_s != ted_prev_s) begin
             logic signed [3:0] nxt_ted_cnt;
-            nxt_ted_cnt = (i_derot_mid_q[14] == prev_i_sign_q) ? (gardner_ted_cnt_q + 4'sd1)
-                                                               : (gardner_ted_cnt_q - 4'sd1);
+            nxt_ted_cnt = (ted_mid_s == ted_prev_s) ? (gardner_ted_cnt_q + 4'sd1)
+                                                    : (gardner_ted_cnt_q - 4'sd1);
             if (nxt_ted_cnt >= 4'sd4) begin
               gardner_ted_cnt_q <= 4'sd0;
               if (gardner_mu_q < 5'sd12) begin
@@ -1322,7 +1448,7 @@ module ccsds_phy_modem
 
         begin
           logic [14:0] abs_car_i15, abs_car_q15;
-          abs_car_i15 = ((mod_mode_q == 2'd3) && !pn_ranging_en_q) ? ip15 : abs_sym_i;
+          abs_car_i15 = ((mod_mode_q == 2'd3) && !pn_ranging_en_q) ? (ip15[14] ? 15'd0 : ip15) : abs_sym_i;
           abs_car_q15 = ((mod_mode_q == 2'd3) && !pn_ranging_en_q) ? (qp15[14] ? (15'd0 - qp15) : qp15) : abs_sym_q;
           if (car_blk_cnt_q == 4'd0) begin
             car_acc_i_q    <= {4'd0, abs_car_i15};
@@ -1336,7 +1462,11 @@ module ccsds_phy_modem
             car_acc_diff_q <= car_acc_diff_q + {4'd0, abs_diff_iq};
             car_acc_sum_q  <= car_acc_sum_q  + {4'd0, amp_sum16};
             if (car_blk_cnt_q == 4'd15) begin
-              car_blk_cnt_q  <= 4'd0;
+              car_snap_i_q    <= car_acc_i_q    + {4'd0, abs_car_i15};
+              car_snap_q_q    <= car_acc_q_q    + {4'd0, abs_car_q15};
+              car_snap_diff_q <= car_acc_diff_q + {4'd0, abs_diff_iq};
+              car_snap_sum_q  <= car_acc_sum_q  + {4'd0, amp_sum16};
+              car_blk_cnt_q   <= 4'd0;
             end else begin
               car_blk_cnt_q  <= car_blk_cnt_q + 4'd1;
             end
@@ -1395,6 +1525,10 @@ module ccsds_phy_modem
           sliced_bit_i    = prev_oq_i_bit_q;
           prev_oq_i_bit_q <= !i_derot_q[14];
           sliced_bit_q    = !q_derot_mid_q[14];
+        end else if ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg && !pn_ranging_en_q) begin
+          // CCSDS 401.0-B Residual-Carrier PCM/PM: I carries unmodulated carrier, Q carries bipolar data
+          sliced_bit_i = !q_derot_q[14];
+          sliced_bit_q = !q_derot_q[14];
         end else begin
           sliced_bit_i = !i_derot_q[14];
           sliced_bit_q = !q_derot_q[14];
@@ -1416,25 +1550,26 @@ module ccsds_phy_modem
         endcase
 
         if (!pn_ranging_en_q) begin
-          logic signed [14:0] soft_i_eff, soft_q_eff;
+          logic signed [14:0] soft_i_eff, soft_q_eff, soft_src_i;
           logic signed [14:0] abs_ci, abs_pi, min_i, abs_cq, abs_pq, min_q;
+          soft_src_i = ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg) ? sym_q : sym_i;
           if (line_code_q == 2'd1) begin
-            abs_ci     = sym_i[14]            ? -sym_i            : sym_i;
+            abs_ci     = soft_src_i[14]       ? -soft_src_i       : soft_src_i;
             abs_pi     = rx_prev_soft_i_q[14] ? -rx_prev_soft_i_q : rx_prev_soft_i_q;
             min_i      = (abs_ci < abs_pi)    ? abs_ci            : abs_pi;
-            soft_i_eff = (sym_i[14] ^ rx_prev_soft_i_q[14]) ? min_i : -min_i;
+            soft_i_eff = (soft_src_i[14] ^ rx_prev_soft_i_q[14]) ? min_i : -min_i;
             abs_cq     = sym_q[14]            ? -sym_q            : sym_q;
             abs_pq     = rx_prev_soft_q_q[14] ? -rx_prev_soft_q_q : rx_prev_soft_q_q;
             min_q      = (abs_cq < abs_pq)    ? abs_cq            : abs_pq;
             soft_q_eff = (sym_q[14] ^ rx_prev_soft_q_q[14]) ? min_q : -min_q;
           end else if (line_code_q == 2'd2) begin
-            soft_i_eff = -sym_i;
+            soft_i_eff = -soft_src_i;
             soft_q_eff = -sym_q;
           end else begin
-            soft_i_eff = sym_i;
+            soft_i_eff = soft_src_i;
             soft_q_eff = sym_q;
           end
-          rx_prev_soft_i_q  <= sym_i;
+          rx_prev_soft_i_q  <= soft_src_i;
           rx_prev_soft_q_q  <= sym_q;
           rx_soft_valid_out <= 1'b1;
           rx_soft_llr_i_out <= sat_llr4(soft_i_eff);
@@ -1460,7 +1595,7 @@ module ccsds_phy_modem
             logic [7:0] sym_idx;
             logic [7:0] sym_idx_p1;
             logic [2:0] target_pre_bytes;
-            sym_idx          = ((gardner_phase_q >= 2'd2) ? (gardner_win_cnt_q - 8'd1) : gardner_win_cnt_q) -
+            sym_idx          = ((gardner_phase_q != 2'd0) ? (gardner_win_cnt_q - 8'd1) : gardner_win_cnt_q) -
                                (oq_4sps_mid_q ? 8'd1 : 8'd0);
             sym_idx_p1       = sym_idx + 8'd1;
             target_pre_bytes = sym_idx[7] ? 3'd0 : sym_idx_p1[4:2];
@@ -1503,7 +1638,11 @@ module ccsds_phy_modem
         fll_disc_s20     = $signed({{4{fll_disc_q[15]}}, fll_disc_q});
         cur_freq_s20     = $signed({rx_freq_q16, rx_freq_frac_q4});
         if (fll_assist_en_r && !fll_done_q) begin
-          if ((mod_mode_q == 2'd0) || (mod_mode_q == 2'd3) || pn_ranging_en_q) begin
+          if ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg && !pn_ranging_en_q) begin
+            // Phase 5 Residual-Carrier FLL acquisition: critically damped for 4-cycle pipe + 8-sym leaky filter
+            int_step_s20  = (phase_err_s20 >>> 2) + (fll_disc_s20 <<< 2);
+            prop_step_s16 = b2_phase_err_s16 >>> 1;
+          end else if ((mod_mode_q == 2'd0) || (mod_mode_q == 2'd3) || pn_ranging_en_q) begin
             int_step_s20  = (phase_err_s20 <<< 1) + (fll_disc_s20 <<< 1);
             prop_step_s16 = b2_phase_err_s16;
           end else if (b2_oq_4sps_mid_q) begin
@@ -1525,9 +1664,17 @@ module ccsds_phy_modem
         end else if (carrier_lock_q && (car_trk_settle_q >= (fll_assist_en_r ? 7'd96 : 7'd64))) begin
           int_step_s20  = (phase_err_s20 + 20'sd16) >>> 5;
           prop_step_s16 = (b2_phase_err_s16 + 16'sd4) >>> 3;
-        end else begin
+        end else if (carrier_lock_q) begin
           int_step_s20  = (phase_err_s20 + 20'sd4) >>> 3;
           prop_step_s16 = (b2_phase_err_s16 + 16'sd2) >>> 2;
+        end else if ((mod_mode_q == 2'd3) && pcm_pm_resid_en_cfg && !pn_ranging_en_q) begin
+          // Gear-1 Residual-Carrier PCM/PM acquisition: critically damped for 4-cycle pipe + 8-sym leaky filter
+          int_step_s20  = phase_err_s20 >>> 2;
+          prop_step_s16 = b2_phase_err_s16 >>> 1;
+        end else begin
+          // Gear-1 non-FLL acquisition (!carrier_lock_q): 1/16 integral + 1.0x proportional
+          int_step_s20  = phase_err_s20;
+          prop_step_s16 = b2_phase_err_s16;
         end
         nxt_freq_s20 = cur_freq_s20 + int_step_s20;
         if (fll_assist_en_r) begin
@@ -1575,7 +1722,9 @@ module ccsds_phy_modem
           car_acc_perr_q <= car_acc_perr_q + {4'd0, abs_perr15};
           car_acc_fll_q  <= car_acc_fll_q  + fll_sgn6;
           if (b2_car_blk_cnt_q == 4'd15) begin
-            car_blk_eval_q <= 1'b1;
+            car_snap_perr_q <= car_acc_perr_q + {4'd0, abs_perr15};
+            car_snap_fll_q  <= car_acc_fll_q  + fll_sgn6;
+            car_blk_eval_q  <= 1'b1;
           end
         end
 
@@ -1602,25 +1751,25 @@ module ccsds_phy_modem
       // Registered 16-Symbol Carrier Lock Metric Evaluation (v2.43.49, <= 4 logic levels)
       if (car_blk_eval_q) begin
         logic amp_ok_blk, phase_ok_blk;
-        amp_ok_blk = (car_acc_sum_q > 20'd2048);
+        amp_ok_blk = (car_snap_sum_q > 20'd2048);
         if ((mod_mode_q == 2'd0) || (mod_mode_q == 2'd3) || pn_ranging_en_q) begin
           // BPSK / PCM-PM / PN-Ranging: sum(|I|) > 1.25 * sum(|Q|) holds >90% down to Es/N0 = -1 dB
-          phase_ok_blk = amp_ok_blk && ({1'b0, car_acc_i_q} > ({1'b0, car_acc_q_q} + {3'd0, car_acc_q_q[18:2]}));
+          phase_ok_blk = amp_ok_blk && ({1'b0, car_snap_i_q} > ({1'b0, car_snap_q_q} + {3'd0, car_snap_q_q[18:2]}));
         end else if ((mod_mode_q == 2'd2) && srrc_4sps_en_q && gardner_ted_en_r && (line_code_q != 2'd2)) begin
           // 4-SPS OQPSK (v2.43.61): require sum(||I|-|Q||) < 0.375*sum(|I|+|Q|),
-          // sum(|phase_err|) < 0.375*sum(|I|+|Q|), AND zero-mean FLL settlement (|car_acc_fll_q| <= 6
+          // sum(|phase_err|) < 0.375*sum(|I|+|Q|), AND zero-mean FLL settlement (|car_snap_fll_q| <= 6
           // out of 16 symbols) while !fll_done_q to prevent premature handover before freq reaches CFO.
           logic [19:0] thr_0p375;
           logic [5:0]  abs_fll_blk;
           logic        fll_settled_blk;
-          thr_0p375       = {2'd0, car_acc_sum_q[19:2]} + {3'd0, car_acc_sum_q[19:3]};
-          abs_fll_blk     = car_acc_fll_q[5] ? (6'd0 - car_acc_fll_q) : car_acc_fll_q;
+          thr_0p375       = {2'd0, car_snap_sum_q[19:2]} + {3'd0, car_snap_sum_q[19:3]};
+          abs_fll_blk     = car_snap_fll_q[5] ? (6'd0 - car_snap_fll_q) : car_snap_fll_q;
           fll_settled_blk = (!fll_assist_en_cfg || fll_done_q || (abs_fll_blk <= 6'd6));
-          phase_ok_blk    = amp_ok_blk && ({1'b0, car_acc_diff_q} < thr_0p375) &&
-                            ({1'b0, car_acc_perr_q} < thr_0p375) && fll_settled_blk;
+          phase_ok_blk    = amp_ok_blk && ({1'b0, car_snap_diff_q} < thr_0p375) &&
+                            ({1'b0, car_snap_perr_q} < thr_0p375) && fll_settled_blk;
         end else begin
           // QPSK / 1-SPS OQPSK / PCM-PM: sum(||I|-|Q||) < 0.375 * sum(|I|+|Q|)
-          phase_ok_blk = amp_ok_blk && ({1'b0, car_acc_diff_q} < ({2'd0, car_acc_sum_q[19:2]} + {3'd0, car_acc_sum_q[19:3]}));
+          phase_ok_blk = amp_ok_blk && ({1'b0, car_snap_diff_q} < ({2'd0, car_snap_sum_q[19:2]} + {3'd0, car_snap_sum_q[19:3]}));
         end
         car_lock_cnt_q <= phase_ok_blk ? ((car_lock_cnt_q >= 6'd57) ? 6'd63 : (car_lock_cnt_q + 6'd6))
                                        : ((car_lock_cnt_q <= 6'd6)  ? 6'd0  : (car_lock_cnt_q - 6'd6));
@@ -1644,6 +1793,12 @@ module ccsds_phy_modem
           prev_env12_q[k]    <= 12'd0;
           gardner_score_q[k] <= 18'sd0;
         end
+        res_i_avg_q         <= 15'sd0;
+        res_q_avg_q         <= 15'sd0;
+        agc_gain_q8_q       <= 16'h0100;
+        agc_env_acc_q       <= 16'd16384;
+        agc_valid_q         <= 1'b0;
+        agc_env_upd_q       <= 1'b0;
         rx_phase_q16        <= 16'd0;
         rx_freq_q16         <= rx_freq_init_cfg;
         rx_freq_frac_q4     <= 4'd0;
@@ -1798,7 +1953,18 @@ module ccsds_phy_modem
       // Tx Stage 2 (3 logic levels: 1 LUT4 + 2 CARRY8): Add Tap 0 to pre-summed history taps 1..4
       // (or output split-phase Manchester half-symbol directly when line_code_cfg == 2'd2)
       if (tx_pipe_valid_q) begin
-        if (line_code_cfg == 2'd2) begin
+        if ((mod_mode_cfg == 2'd3) && pcm_pm_resid_en_cfg && !pn_ranging_en_cfg) begin
+          logic signed [11:0] srrc_q_full;
+          logic signed [23:0] scaled_q24;
+          tx_i_out <= pcm_cos_amp; // Constant unmodulated residual carrier +A*cos(beta)
+          if (line_code_cfg == 2'd2) begin
+            tx_q_out <= tx_hist_sum_q_q[11] ? -pcm_sin_amp : pcm_sin_amp;
+          end else begin
+            srrc_q_full = tx_tap0_lut4(tx_pipe_phase_q_ch_q, tx_sym_q_hist_q[0]) + tx_hist_sum_q_q;
+            scaled_q24  = ($signed({{12{srrc_q_full[11]}}, srrc_q_full}) * $signed({{12{pcm_sin_amp[11]}}, pcm_sin_amp})) >>> 10;
+            tx_q_out   <= scaled_q24[11:0];
+          end
+        end else if (line_code_cfg == 2'd2) begin
           tx_i_out <= tx_hist_sum_i_q;
           tx_q_out <= tx_hist_sum_q_q;
         end else begin
@@ -1895,8 +2061,13 @@ module ccsds_phy_modem
           q_bit           = pn_ranging_en_cfg ? tx_pn_chip_in : coded_bit;
           oqpsk_q_delay_q <= coded_bit;
 
-          tx_i_out        <= coded_bit ? 12'sd1024 : -12'sd1024;
-          tx_q_out        <= (mod_mode_cfg == 2'd0 && !pn_ranging_en_cfg) ? 12'sd0 : (q_bit ? 12'sd1024 : -12'sd1024);
+          if ((mod_mode_cfg == 2'd3) && pcm_pm_resid_en_cfg && !pn_ranging_en_cfg) begin
+            tx_i_out <= pcm_cos_amp;
+            tx_q_out <= coded_bit ? pcm_sin_amp : -pcm_sin_amp;
+          end else begin
+            tx_i_out <= coded_bit ? 12'sd1024 : -12'sd1024;
+            tx_q_out <= (mod_mode_cfg == 2'd0 && !pn_ranging_en_cfg) ? 12'sd0 : (q_bit ? 12'sd1024 : -12'sd1024);
+          end
           tx_iq_valid_out <= 1'b1;
 
           if (tx_bit_idx_q == 3'd0) begin

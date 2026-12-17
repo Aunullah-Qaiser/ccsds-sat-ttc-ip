@@ -2,30 +2,26 @@
 // File Name   : ccsds_dl_rs255_223_dec.sv
 // Project     : CCSDS-SAT-TTC-IP (Spacecraft Flight TT&C & Hardware EGSE IP)
 // Standard    : CCSDS 131.0-B-5 (TM Synchronization and Channel Coding)
-// Description : Synthesizable Ground EGSE Dual-Basis RS(255,223) De-Interleaver
-//               & Pipelined t=16 Berlekamp-Massey / Chien / Forney Error-
-//               Correcting Decoder (<= 5 LUT levels per stage for >200 MHz
-//               Zynq-7000 / Kintex UltraScale Timing Closure):
-//                 - Converts incoming dual-basis symbols to standard basis via
-//                   T_alpha^-1 (RS_T_DUAL_TO_STD) and stores information bytes
-//                   in a single-write-port distributed LUTRAM (`info_buf`)
-//                 - Accumulates all 32 consecutive generator roots S_0..S_31
-//                   (alpha^(11*j mod 255) for j = 112..143) and tracks initial
-//                   Chien/Forney powers (`recv_z0_q`, `recv_r0_q`) across
-//                   shortened codewords (virtual fill Q in [0..200])
-//                 - Solves degree-16 error-locator polynomial Lambda(z) via a
-//                   2-phase-per-step registered Berlekamp-Massey engine
-//                   (`RS_DEC_SOLVE_BM`, 32 steps x 2 phases = 64 clocks) using
-//                   a shift-register syndrome window (`bm_syn_win_q`) and
-//                   pre-shifted auxiliary polynomial (`bm_zb_q`) with zero
-//                   dynamic indexing multiplexers
-//                 - Computes degree-15 Forney evaluator polynomial
-//                   Omega(z) = S(z)*Lambda(z) mod z^16 (`RS_DEC_SOLVE_OMEGA`,
-//                   18 clocks) reusing the 16-tap BM GF(256) multiplier array
-//                   while initializing the parallel Chien search registers
-//                 - Evaluates Chien roots and Forney error magnitudes via a
-//                   2-stage registered pipeline during `RS_DEC_EMIT`, sharing
-//                   a single 256x8 GF(256) inversion LUT across the module
+// Description : Synthesizable Ground EGSE Interleaved Dual-Basis RS(255,223)
+//               De-Interleaver (I in {1..5,8}, Q in [0..222]) & Pipelined
+//               t=16 Berlekamp-Massey / Chien / Forney Error-Correcting
+//               Decoder (100% Device-Agnostic IEEE 1800-2017 SystemVerilog):
+//                 - Stores received interleaved information symbols (up to
+//                   223 * 8 = 1784 bytes) in a synchronous Simple Dual-Port
+//                   (1W/1R) BRAM-inferred buffer (`info_buf [0:2047]`).
+//                 - De-interleaves incoming dual-basis symbols on the fly into
+//                   I independent 32-root syndrome banks (`syn_q[0:7][0:31]`)
+//                   and per-branch Chien/Forney initial powers (`recv_z0_q`,
+//                   `recv_r0_q`) across shortened codewords (virtual fill Q).
+//                 - Iterates over branches c = 0..I-1:
+//                     * Clean branch fast-path: skips BM/Omega/Chien in 1 clk.
+//                     * Dirty branch: solves degree-16 Lambda(z) via 2-phase
+//                       pipelined BM (64 clks), computes Omega(z) (18 clks),
+//                       and runs a 2-stage pipelined Chien/Forney in-place
+//                       BRAM correction pass (`RS_DEC_CORR_BRANCH`) with
+//                       uncorrectable guard (`1 <= bm_l_q <= 16`).
+//                 - Streams corrected interleaved information bytes out on
+//                   AXI4-Stream (`RS_DEC_EMIT`) with full backpressure support.
 //=============================================================================
 `timescale 1ns / 1ps
 
@@ -36,8 +32,8 @@ module ccsds_dl_rs255_223_dec
   input  logic        rst_n,
 
   // Configuration
-  input  logic [3:0]  interleave_depth_i_cfg,
-  input  logic [7:0]  virtual_fill_q_cfg,
+  input  logic [3:0]  interleave_depth_i_cfg, // 1..8 (CCSDS: 1, 2, 3, 4, 5, 8)
+  input  logic [7:0]  virtual_fill_q_cfg,     // 0..222 shortened fill bytes
 
   // Input RS-Coded Block Stream ((255 - Q) * I bytes)
   input  logic        s_axis_tvalid,
@@ -127,23 +123,44 @@ module ccsds_dl_rs255_223_dec
     8'h90, 8'h2F, 8'h72, 8'h85, 8'h33, 8'h3B, 8'hE7, 8'h43, 8'h89, 8'hE1, 8'h8F, 8'h23, 8'hC1, 8'hB5, 8'h92, 8'h4F
   };
 
-  typedef enum logic [1:0] {
-    RS_DEC_RECV        = 2'd0,
-    RS_DEC_SOLVE_BM    = 2'd1,
-    RS_DEC_SOLVE_OMEGA = 2'd2,
-    RS_DEC_EMIT        = 2'd3
+  typedef enum logic [2:0] {
+    RS_DEC_RECV        = 3'd0,
+    RS_DEC_LOAD_SYN    = 3'd1,
+    RS_DEC_SOLVE_BM    = 3'd2,
+    RS_DEC_SOLVE_OMEGA = 3'd3,
+    RS_DEC_CORR_BRANCH = 3'd4,
+    RS_DEC_EMIT        = 3'd5
   } rs_dec_state_e;
 
-  (* ram_style = "distributed" *) logic [7:0] info_buf [0:255];
+  // Device-Agnostic Synchronous Simple Dual-Port (1W/1R) BRAM Buffer (2048 x 8 = 1x 18Kb BRAM)
+  logic [7:0] info_buf [0:2047];
+  logic [7:0] buf_rd_data_q;
 
   rs_dec_state_e state_q;
-  logic [15:0]   byte_cnt_q;
+
+  // Latched Per-Block Interleaving & Shortening Configuration
+  logic [3:0]    eff_i_q;
+  logic [7:0]    eff_q_q;
+  logic [7:0]    branch_info_len_q;
   logic [15:0]   info_len_q;
-  logic [15:0]   out_idx_q;
-  logic [7:0]    syn_q        [0:31];
-  logic          syn_clean_q;
-  logic [7:0]    recv_z0_q;
-  logic [7:0]    recv_r0_q;
+
+  // Receive & De-Interleave Counters
+  logic [15:0]   byte_cnt_q;
+  logic [2:0]    rx_branch_q;
+  logic [7:0]    rx_sym_q;
+
+  // 8 Interleaved Syndrome Banks + Per-Branch Chien/Forney Initial Powers
+  logic [7:0]    syn_q      [0:7][0:31];
+  logic [7:0]    recv_z0_q  [0:7];
+  logic [7:0]    recv_r0_q  [0:7];
+
+  // Active Branch Solver Context (Loaded in RS_DEC_LOAD_SYN to keep <= 5 LUT levels)
+  logic [2:0]    solve_branch_q;
+  logic [7:0]    cur_syn_q  [0:31];
+  logic [7:0]    cur_z0_q;
+  logic [7:0]    cur_r0_q;
+  logic          frame_syn_clean_q;
+  logic          branch_corr_ok_q;
 
   // Pipelined Berlekamp-Massey, Omega & Chien Search Registers (t = 16)
   logic [4:0]    bm_step_q;
@@ -167,17 +184,40 @@ module ccsds_dl_rs255_223_dec
   logic [7:0]    chien_omg_q  [0:15];
   logic [7:0]    chien_r0_q;
 
-  // 2-Stage RS_DEC_EMIT Pipeline Registers
+  // 2-Stage Pipelined In-Place Branch Correction Registers (RS_DEC_CORR_BRANCH)
+  logic [7:0]    corr_sym_q;
+  logic [10:0]   corr_addr_q;
   logic          s1_valid_q;
-  logic          s1_last_q;
-  logic [7:0]    s1_raw_b_q;
+  logic [10:0]   s1_addr_q;
   logic          s1_is_root_q;
   logic [7:0]    s1_inv_deriv_q;
   logic [7:0]    s1_omg_r0_q;
+  logic          s2_wr_en_q;
+  logic [10:0]   s2_wr_addr_q;
+  logic [7:0]    s2_wr_data_q;
   logic [15:0]   corr_cnt_q;
 
+  // Stall-Safe AXI4-Stream BRAM Readout Pipeline (RS_DEC_EMIT)
+  logic [15:0]   out_idx_q;
+  logic          emit_s1_valid_q;
+  logic          emit_s1_last_q;
+
+  // Combinational Control & Math Wires
+  logic [3:0]    san_i_cfg;
+  logic [7:0]    san_q_cfg;
+  logic [3:0]    cur_i_comb;
+  logic [7:0]    cur_q_comb;
+  logic [7:0]    branch_info_len_comb;
   logic [15:0]   info_limit_comb;
-  logic          wr_buf_en;
+  logic          recv_wr_en;
+  logic          buf_wr_en_comb;
+  logic [10:0]   buf_wr_addr_comb;
+  logic [7:0]    buf_wr_data_comb;
+  logic          emit_advance_comb;
+  logic          buf_rd_en_comb;
+  logic [10:0]   buf_rd_addr_comb;
+  logic [7:0]    branch_syn_or_comb;
+  logic          branch_syn_zero_comb;
   logic [7:0]    dot_prod_comb;
   logic [7:0]    emit_lam_even_comb;
   logic [7:0]    emit_lam_odd_comb;
@@ -186,16 +226,46 @@ module ccsds_dl_rs255_223_dec
   logic [7:0]    inv_lut_addr;
   logic [7:0]    inv_lut_data;
 
-  assign info_limit_comb          = (16'd223 - {8'd0, virtual_fill_q_cfg}) * {12'd0, interleave_depth_i_cfg};
+  assign san_i_cfg            = (interleave_depth_i_cfg == 4'd0) ? 4'd1 :
+                                ((interleave_depth_i_cfg > 4'd8) ? 4'd8 : interleave_depth_i_cfg);
+  assign san_q_cfg            = (virtual_fill_q_cfg > 8'd222) ? 8'd222 : virtual_fill_q_cfg;
+  assign cur_i_comb           = (byte_cnt_q == 16'd0) ? san_i_cfg : eff_i_q;
+  assign cur_q_comb           = (byte_cnt_q == 16'd0) ? san_q_cfg : eff_q_q;
+  assign branch_info_len_comb = 8'd223 - cur_q_comb;
+  assign info_limit_comb      = {8'd0, branch_info_len_comb} * {12'd0, cur_i_comb};
+
   assign s_axis_tready            = (state_q == RS_DEC_RECV);
   assign rs_corrected_sym_cnt_out = corr_cnt_q;
-  assign wr_buf_en                = (state_q == RS_DEC_RECV) && s_axis_tvalid && (byte_cnt_q < info_limit_comb);
+  assign recv_wr_en               = (state_q == RS_DEC_RECV) && s_axis_tvalid && (byte_cnt_q < info_limit_comb);
+  assign emit_advance_comb        = (!m_axis_tvalid || m_axis_tready);
 
-  // Dedicated Single-Write-Port Distributed LUTRAM Inference Block
+  // Simple Dual-Port BRAM Write Mux (RS_DEC_RECV ingest OR RS_DEC_CORR_BRANCH registered writeback)
+  assign buf_wr_en_comb   = recv_wr_en || ((state_q == RS_DEC_CORR_BRANCH) && s2_wr_en_q);
+  assign buf_wr_addr_comb = (state_q == RS_DEC_RECV) ? byte_cnt_q[10:0] : s2_wr_addr_q;
+  assign buf_wr_data_comb = (state_q == RS_DEC_RECV) ? s_axis_tdata     : s2_wr_data_q;
+
+  // Simple Dual-Port BRAM Read Mux (RS_DEC_CORR_BRANCH Chien read OR RS_DEC_EMIT readout)
+  assign buf_rd_en_comb   = ((state_q == RS_DEC_CORR_BRANCH) && (corr_sym_q < branch_info_len_q)) ||
+                            ((state_q == RS_DEC_EMIT) && emit_advance_comb && (out_idx_q < info_len_q));
+  assign buf_rd_addr_comb = (state_q == RS_DEC_CORR_BRANCH) ? corr_addr_q : out_idx_q[10:0];
+
+  // Pure Synchronous 1W/1R BRAM Inference Block (No Async Reset on Array)
   always_ff @(posedge clk) begin
-    if (wr_buf_en) begin
-      info_buf[byte_cnt_q[7:0]] <= s_axis_tdata;
+    if (buf_wr_en_comb) begin
+      info_buf[buf_wr_addr_comb] <= buf_wr_data_comb;
     end
+    if (buf_rd_en_comb) begin
+      buf_rd_data_q <= info_buf[buf_rd_addr_comb];
+    end
+  end
+
+  // Fast-Path Clean-Branch Zero-Syndrome Check for Active solve_branch_q
+  always_comb begin
+    branch_syn_or_comb = 8'd0;
+    for (int k = 0; k < 32; k++) begin
+      branch_syn_or_comb = branch_syn_or_comb | syn_q[solve_branch_q][k];
+    end
+    branch_syn_zero_comb = (branch_syn_or_comb == 8'd0);
   end
 
   // Shared 16-Tap GF(256) Inner-Product Tree (Used by Both BM Discrepancy and Omega Polynomial)
@@ -239,15 +309,28 @@ module ccsds_dl_rs255_223_dec
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state_q               <= RS_DEC_RECV;
+      eff_i_q               <= 4'd1;
+      eff_q_q               <= 8'd0;
+      branch_info_len_q     <= 8'd223;
+      info_len_q            <= 16'd223;
       byte_cnt_q            <= 16'd0;
-      info_len_q            <= 16'd0;
-      out_idx_q             <= 16'd0;
-      for (int k = 0; k < 32; k++) begin
-        syn_q[k] <= 8'd0;
+      rx_branch_q           <= 3'd0;
+      rx_sym_q              <= 8'd0;
+      for (int c = 0; c < 8; c++) begin
+        for (int k = 0; k < 32; k++) begin
+          syn_q[c][k] <= 8'd0;
+        end
+        recv_z0_q[c] <= 8'h01;
+        recv_r0_q[c] <= 8'h01;
       end
-      syn_clean_q           <= 1'b1;
-      recv_z0_q             <= 8'h01;
-      recv_r0_q             <= 8'h01;
+      solve_branch_q        <= 3'd0;
+      for (int k = 0; k < 32; k++) begin
+        cur_syn_q[k] <= 8'd0;
+      end
+      cur_z0_q              <= 8'h01;
+      cur_r0_q              <= 8'h01;
+      frame_syn_clean_q     <= 1'b1;
+      branch_corr_ok_q      <= 1'b0;
       bm_step_q             <= 5'd0;
       bm_phase_q            <= 1'b0;
       bm_c_q[0]             <= 8'h01;
@@ -275,13 +358,20 @@ module ccsds_dl_rs255_223_dec
         chien_omg_q[k] <= 8'd0;
       end
       chien_r0_q            <= 8'h01;
+      corr_sym_q            <= 8'd0;
+      corr_addr_q           <= 11'd0;
       s1_valid_q            <= 1'b0;
-      s1_last_q             <= 1'b0;
-      s1_raw_b_q            <= 8'd0;
+      s1_addr_q             <= 11'd0;
       s1_is_root_q          <= 1'b0;
       s1_inv_deriv_q        <= 8'd0;
       s1_omg_r0_q           <= 8'd0;
+      s2_wr_en_q            <= 1'b0;
+      s2_wr_addr_q          <= 11'd0;
+      s2_wr_data_q          <= 8'd0;
       corr_cnt_q            <= 16'd0;
+      out_idx_q             <= 16'd0;
+      emit_s1_valid_q       <= 1'b0;
+      emit_s1_last_q        <= 1'b0;
       m_axis_tvalid         <= 1'b0;
       m_axis_tdata          <= 8'd0;
       m_axis_tlast          <= 1'b0;
@@ -289,50 +379,99 @@ module ccsds_dl_rs255_223_dec
       rs_syndrome_clean_out <= 1'b1;
     end else begin
       rs_cw_done_pulse <= 1'b0;
-      if (m_axis_tready) begin
-        m_axis_tvalid <= 1'b0;
-        m_axis_tlast  <= 1'b0;
-      end
 
       unique case (state_q)
         RS_DEC_RECV: begin
+          if (m_axis_tready) begin
+            m_axis_tvalid <= 1'b0;
+            m_axis_tlast  <= 1'b0;
+          end
+
           if (s_axis_tvalid) begin
             logic [7:0] std_sym;
-            logic [7:0] nxt_s [0:31];
+            logic [7:0] prev_s;
             logic [7:0] nxt_z0;
             logic [7:0] nxt_r0;
+            logic [2:0] act_branch;
+            logic [7:0] act_sym;
+
+            if (byte_cnt_q == 16'd0) begin
+              eff_i_q    <= san_i_cfg;
+              eff_q_q    <= san_q_cfg;
+              act_branch = 3'd0;
+              act_sym    = 8'd0;
+            end else begin
+              act_branch = rx_branch_q;
+              act_sym    = rx_sym_q;
+            end
 
             std_sym = dual_to_std(s_axis_tdata);
             for (int k = 0; k < 32; k++) begin
-              nxt_s[k] = gf_mul((byte_cnt_q == 16'd0) ? 8'd0 : syn_q[k], RS_ROOTS_32[k]) ^ std_sym;
-              syn_q[k] <= nxt_s[k];
+              prev_s = (act_sym == 8'd0) ? 8'd0 : syn_q[act_branch][k];
+              syn_q[act_branch][k] <= gf_mul(prev_s, RS_ROOTS_32[k]) ^ std_sym;
             end
 
-            nxt_z0    = (byte_cnt_q == 16'd0) ? 8'h01 : gf_mul(recv_z0_q, 8'h3E);
-            nxt_r0    = (byte_cnt_q == 16'd0) ? 8'h01 : gf_mul(recv_r0_q, 8'h1E);
-            recv_z0_q <= nxt_z0;
-            recv_r0_q <= nxt_r0;
+            nxt_z0 = (act_sym == 8'd0) ? 8'h01 : gf_mul(recv_z0_q[act_branch], 8'h3E);
+            nxt_r0 = (act_sym == 8'd0) ? 8'h01 : gf_mul(recv_r0_q[act_branch], 8'h1E);
+            recv_z0_q[act_branch] <= nxt_z0;
+            recv_r0_q[act_branch] <= nxt_r0;
 
             if (s_axis_tlast) begin
-              info_len_q      <= info_limit_comb;
-              byte_cnt_q      <= 16'd0;
-              bm_step_q       <= 5'd0;
-              bm_phase_q      <= 1'b0;
-              bm_c_q[0]       <= 8'h01;
-              bm_zb_q[0]      <= 8'h00;
-              bm_syn_win_q[0] <= nxt_s[0];
-              for (int k = 1; k <= 16; k++) begin
-                bm_c_q[k]       <= 8'd0;
-                bm_zb_q[k]      <= (k == 1) ? 8'h01 : 8'd0;
-                bm_syn_win_q[k] <= 8'd0;
-              end
-              bm_l_q      <= 6'd0;
-              bm_bval_q   <= 8'h01;
-              syn_clean_q <= 1'b1;
-              state_q     <= RS_DEC_SOLVE_BM;
+              info_len_q        <= info_limit_comb;
+              branch_info_len_q <= branch_info_len_comb;
+              byte_cnt_q        <= 16'd0;
+              rx_branch_q       <= 3'd0;
+              rx_sym_q          <= 8'd0;
+              solve_branch_q    <= 3'd0;
+              frame_syn_clean_q <= 1'b1;
+              state_q           <= RS_DEC_LOAD_SYN;
             end else begin
               byte_cnt_q <= byte_cnt_q + 16'd1;
+              if (({1'b0, act_branch} + 4'd1) >= cur_i_comb) begin
+                rx_branch_q <= 3'd0;
+                rx_sym_q    <= act_sym + 8'd1;
+              end else begin
+                rx_branch_q <= act_branch + 3'd1;
+                rx_sym_q    <= act_sym;
+              end
             end
+          end
+        end
+
+        RS_DEC_LOAD_SYN: begin
+          // Load active branch syndrome bank & check clean fast-path
+          for (int k = 0; k < 32; k++) begin
+            cur_syn_q[k] <= syn_q[solve_branch_q][k];
+          end
+          cur_z0_q <= recv_z0_q[solve_branch_q];
+          cur_r0_q <= recv_r0_q[solve_branch_q];
+
+          if (branch_syn_zero_comb) begin
+            // Branch is error-free: skip BM, Omega, and Chien/Forney
+            if (({1'b0, solve_branch_q} + 4'd1) >= eff_i_q) begin
+              rs_syndrome_clean_out <= frame_syn_clean_q;
+              out_idx_q             <= 16'd0;
+              emit_s1_valid_q       <= 1'b0;
+              emit_s1_last_q        <= 1'b0;
+              state_q               <= RS_DEC_EMIT;
+            end else begin
+              solve_branch_q <= solve_branch_q + 3'd1;
+            end
+          end else begin
+            frame_syn_clean_q <= 1'b0;
+            bm_step_q         <= 5'd0;
+            bm_phase_q        <= 1'b0;
+            bm_c_q[0]         <= 8'h01;
+            bm_zb_q[0]        <= 8'h00;
+            bm_syn_win_q[0]   <= syn_q[solve_branch_q][0];
+            for (int k = 1; k <= 16; k++) begin
+              bm_c_q[k]       <= 8'd0;
+              bm_zb_q[k]      <= (k == 1) ? 8'h01 : 8'd0;
+              bm_syn_win_q[k] <= 8'd0;
+            end
+            bm_l_q    <= 6'd0;
+            bm_bval_q <= 8'h01;
+            state_q   <= RS_DEC_SOLVE_BM;
           end
         end
 
@@ -341,11 +480,8 @@ module ccsds_dl_rs255_223_dec
           if (!bm_phase_q) begin
             bm_disc_q     <= dot_prod_comb;
             bm_inv_bval_q <= inv_lut_data;
-            bm_next_syn_q <= (bm_step_q < 5'd31) ? syn_q[bm_step_q + 5'd1] : 8'd0;
-            if (bm_syn_win_q[0] != 8'd0) begin
-              syn_clean_q <= 1'b0;
-            end
-            bm_phase_q <= 1'b1;
+            bm_next_syn_q <= (bm_step_q < 5'd31) ? cur_syn_q[bm_step_q + 5'd1] : 8'd0;
+            bm_phase_q    <= 1'b1;
           end else begin
             logic [7:0] coef;
             coef = gf_mul(bm_disc_q, bm_inv_bval_q);
@@ -372,15 +508,14 @@ module ccsds_dl_rs255_223_dec
 
             bm_phase_q <= 1'b0;
             if (bm_step_q == 5'd31) begin
-              rs_syndrome_clean_out <= syn_clean_q;
-              bm_step_q             <= 5'd0;
-              bm_syn_win_q[0]       <= syn_q[0];
+              bm_step_q       <= 5'd0;
+              bm_syn_win_q[0] <= cur_syn_q[0];
               for (int i = 1; i <= 16; i++) begin
                 bm_syn_win_q[i] <= 8'd0;
               end
               z0_pow_q     <= 8'h01;
               omg_val_en_q <= 1'b0;
-              chien_r0_q   <= recv_r0_q;
+              chien_r0_q   <= cur_r0_q;
               state_q      <= RS_DEC_SOLVE_OMEGA;
             end else begin
               bm_step_q       <= bm_step_q + 5'd1;
@@ -411,60 +546,91 @@ module ccsds_dl_rs255_223_dec
             omg_val_en_q <= 1'b0;
           end
 
-          z0_pow_q        <= gf_mul(z0_pow_q, recv_z0_q);
-          bm_syn_win_q[0] <= (bm_step_q < 5'd15) ? syn_q[bm_step_q + 5'd1] : 8'd0;
+          z0_pow_q        <= gf_mul(z0_pow_q, cur_z0_q);
+          bm_syn_win_q[0] <= (bm_step_q < 5'd15) ? cur_syn_q[bm_step_q + 5'd1] : 8'd0;
           for (int i = 1; i <= 16; i++) begin
             bm_syn_win_q[i] <= bm_syn_win_q[i - 1];
           end
 
           if (bm_step_q == 5'd17) begin
-            bm_step_q  <= 5'd0;
-            out_idx_q  <= 16'd0;
-            s1_valid_q <= 1'b0;
-            s1_last_q  <= 1'b0;
-            state_q    <= RS_DEC_EMIT;
+            bm_step_q        <= 5'd0;
+            branch_corr_ok_q <= (bm_l_q > 6'd0) && (bm_l_q <= 6'd16);
+            corr_sym_q       <= 8'd0;
+            corr_addr_q      <= {8'd0, solve_branch_q};
+            s1_valid_q       <= 1'b0;
+            s2_wr_en_q       <= 1'b0;
+            state_q          <= RS_DEC_CORR_BRANCH;
           end else begin
             bm_step_q <= bm_step_q + 5'd1;
           end
         end
 
-        RS_DEC_EMIT: begin
-          if (!m_axis_tvalid || m_axis_tready) begin
-            if (s1_valid_q) begin
-              logic [7:0] err_std;
-              logic [7:0] corr_b;
-              err_std = gf_mul(s1_omg_r0_q, s1_inv_deriv_q);
-              if (s1_is_root_q) begin
-                corr_b     = s1_raw_b_q ^ std_to_dual(err_std);
-                corr_cnt_q <= corr_cnt_q + 16'd1;
+        RS_DEC_CORR_BRANCH: begin
+          // Stage 1 -> Stage 2: compute Forney error magnitude and schedule registered BRAM writeback
+          if (s1_valid_q && s1_is_root_q && branch_corr_ok_q) begin
+            logic [7:0] err_std;
+            err_std      = gf_mul(s1_omg_r0_q, s1_inv_deriv_q);
+            s2_wr_en_q   <= 1'b1;
+            s2_wr_addr_q <= s1_addr_q;
+            s2_wr_data_q <= buf_rd_data_q ^ std_to_dual(err_std);
+            corr_cnt_q   <= corr_cnt_q + 16'd1;
+          end else begin
+            s2_wr_en_q <= 1'b0;
+          end
+
+          // Stage 0 -> Stage 1: evaluate Chien root and step polynomials across branch symbols
+          if (corr_sym_q < branch_info_len_q) begin
+            s1_valid_q     <= 1'b1;
+            s1_addr_q      <= corr_addr_q;
+            s1_is_root_q   <= (emit_lam_comb == 8'h00) && (emit_lam_odd_comb != 8'h00);
+            s1_inv_deriv_q <= inv_lut_data;
+            s1_omg_r0_q    <= gf_mul(emit_omg_comb, chien_r0_q);
+            corr_sym_q     <= corr_sym_q + 8'd1;
+            corr_addr_q    <= corr_addr_q + {7'd0, eff_i_q};
+
+            for (int i = 0; i <= 16; i++) begin
+              chien_lam_q[i] <= gf_mul(chien_lam_q[i], RS_STEP_POW[i]);
+            end
+            for (int i = 0; i < 16; i++) begin
+              chien_omg_q[i] <= gf_mul(chien_omg_q[i], RS_STEP_POW[i]);
+            end
+            chien_r0_q <= gf_mul(chien_r0_q, 8'h15);
+          end else begin
+            s1_valid_q <= 1'b0;
+            if (!s1_valid_q && !s2_wr_en_q) begin
+              if (({1'b0, solve_branch_q} + 4'd1) >= eff_i_q) begin
+                rs_syndrome_clean_out <= frame_syn_clean_q;
+                out_idx_q             <= 16'd0;
+                emit_s1_valid_q       <= 1'b0;
+                emit_s1_last_q        <= 1'b0;
+                state_q               <= RS_DEC_EMIT;
               end else begin
-                corr_b = s1_raw_b_q;
+                solve_branch_q <= solve_branch_q + 3'd1;
+                state_q        <= RS_DEC_LOAD_SYN;
               end
+            end
+          end
+        end
+
+        RS_DEC_EMIT: begin
+          if (emit_advance_comb) begin
+            if (emit_s1_valid_q) begin
               m_axis_tvalid <= 1'b1;
-              m_axis_tdata  <= corr_b;
-              m_axis_tlast  <= s1_last_q;
+              m_axis_tdata  <= buf_rd_data_q;
+              m_axis_tlast  <= emit_s1_last_q;
+            end else begin
+              m_axis_tvalid <= 1'b0;
+              m_axis_tlast  <= 1'b0;
             end
 
             if (out_idx_q < info_len_q) begin
-              s1_valid_q     <= 1'b1;
-              s1_last_q      <= ((out_idx_q + 16'd1) == info_len_q);
-              s1_raw_b_q     <= info_buf[out_idx_q[7:0]];
-              s1_is_root_q   <= !syn_clean_q && (emit_lam_comb == 8'h00) && (emit_lam_odd_comb != 8'h00);
-              s1_inv_deriv_q <= inv_lut_data;
-              s1_omg_r0_q    <= gf_mul(emit_omg_comb, chien_r0_q);
-              out_idx_q      <= out_idx_q + 16'd1;
-
-              for (int i = 0; i <= 16; i++) begin
-                chien_lam_q[i] <= gf_mul(chien_lam_q[i], RS_STEP_POW[i]);
-              end
-              for (int i = 0; i < 16; i++) begin
-                chien_omg_q[i] <= gf_mul(chien_omg_q[i], RS_STEP_POW[i]);
-              end
-              chien_r0_q <= gf_mul(chien_r0_q, 8'h15);
+              emit_s1_valid_q <= 1'b1;
+              emit_s1_last_q  <= ((out_idx_q + 16'd1) == info_len_q);
+              out_idx_q       <= out_idx_q + 16'd1;
             end else begin
-              s1_valid_q <= 1'b0;
-              s1_last_q  <= 1'b0;
-              if (!s1_valid_q) begin
+              emit_s1_valid_q <= 1'b0;
+              emit_s1_last_q  <= 1'b0;
+              if (!emit_s1_valid_q) begin
                 rs_cw_done_pulse <= 1'b1;
                 state_q          <= RS_DEC_RECV;
               end

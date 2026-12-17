@@ -135,6 +135,17 @@ module ccsds_cdc_fifo_ecc
   (* ASYNC_REG = "TRUE" *) logic [ADDR_W:0] wr_gray_sync1_rd_q, wr_gray_sync2_rd_q;
   logic [ADDR_W:0] wr_bin_sync2_rd_q;
 
+  // 1-Entry Registered FWFT Output Stage in Read Domain (clk_rd)
+  // Directly captures LUTRAM read outputs into clk_rd FFs with zero
+  // combinational logic across the clk_wr -> clk_rd boundary.
+  logic                    out_valid_q;
+  logic [DATA_WIDTH-1:0]   out_raw_data_q;
+  logic [DATA_WIDTH/8-1:0] out_raw_keep_q;
+  logic                    out_raw_last_q;
+  ccsds_tuser_t            out_raw_user_q;
+  logic [6:0]              out_raw_ecc_q;
+  logic [ADDR_W-1:0]       out_rd_addr_q;
+
   // Compact 1-entry non-destructive SEU shadow register in Read domain (clk_rd)
   logic              seu_valid_q;
   logic [ADDR_W-1:0] seu_addr_q;
@@ -153,11 +164,11 @@ module ccsds_cdc_fifo_ecc
   logic [38:0]             rd_codeword_39;
   logic [31:0]             rd_corr_32;
 
-  assign rd_raw_data = mem_data[rd_ptr_q[ADDR_W-1:0]];
-  assign rd_raw_keep = mem_keep[rd_ptr_q[ADDR_W-1:0]];
-  assign rd_raw_last = mem_last[rd_ptr_q[ADDR_W-1:0]];
-  assign rd_raw_user = mem_user[rd_ptr_q[ADDR_W-1:0]];
-  assign rd_raw_ecc  = mem_ecc[rd_ptr_q[ADDR_W-1:0]];
+  assign rd_raw_data = out_raw_data_q;
+  assign rd_raw_keep = out_raw_keep_q;
+  assign rd_raw_last = out_raw_last_q;
+  assign rd_raw_user = out_raw_user_q;
+  assign rd_raw_ecc  = out_raw_ecc_q;
 
   generate
     if (DATA_WIDTH >= 32) begin : g_ecc_ge32
@@ -254,8 +265,11 @@ module ccsds_cdc_fifo_ecc
   // 5. Read Domain Logic & Hsiao SECDED Syndrome Decoder (clk_rd)
   // ---------------------------------------------------------------------------
   logic [ADDR_W:0] wr_eff_bin_rd;
+  logic [ADDR_W:0] ram_used_rd;
   logic [ADDR_W:0] comm_used_rd;
+  logic            ram_has_data;
   logic            rd_fire;
+  logic            out_load;
   logic [ADDR_W:0] rd_ptr_nxt;
   logic            seu_hit;
   logic [6:0]      recalc_ecc;
@@ -263,21 +277,24 @@ module ccsds_cdc_fifo_ecc
   logic            overall_par;
 
   assign wr_eff_bin_rd   = wr_bin_sync2_rd_q;
-  assign comm_used_rd    = wr_eff_bin_rd - rd_ptr_q;
+  assign ram_used_rd     = wr_eff_bin_rd - rd_ptr_q;
+  assign ram_has_data    = (ram_used_rd != '0);
+  assign comm_used_rd    = ram_used_rd + {{ADDR_W{1'b0}}, out_valid_q};
   assign committed_count = comm_used_rd;
 
   always_comb begin
     if (WATERMARK_MODE) begin
-      m_axis_tvalid = (comm_used_rd != '0) &&
+      m_axis_tvalid = out_valid_q &&
                       (watermark_open_q || (comm_used_rd >= watermark_words));
     end else begin
-      m_axis_tvalid = (comm_used_rd != '0);
+      m_axis_tvalid = out_valid_q;
     end
   end
 
   assign rd_fire    = m_axis_tvalid && m_axis_tready;
-  assign rd_ptr_nxt = rd_fire ? (rd_ptr_q + {{ADDR_W{1'b0}}, 1'b1}) : rd_ptr_q;
-  assign seu_hit    = seu_valid_q && (rd_ptr_q[ADDR_W-1:0] == seu_addr_q);
+  assign out_load   = ram_has_data && (!out_valid_q || rd_fire);
+  assign rd_ptr_nxt = out_load ? (rd_ptr_q + {{ADDR_W{1'b0}}, 1'b1}) : rd_ptr_q;
+  assign seu_hit    = seu_valid_q && (out_rd_addr_q == seu_addr_q);
 
   always_comb begin
     rd_codeword_39 = {rd_raw_ecc, rd_data_32};
@@ -331,6 +348,13 @@ module ccsds_cdc_fifo_ecc
       wr_gray_sync1_rd_q <= '0;
       wr_gray_sync2_rd_q <= '0;
       wr_bin_sync2_rd_q  <= '0;
+      out_valid_q        <= 1'b0;
+      out_raw_data_q     <= '0;
+      out_raw_keep_q     <= '0;
+      out_raw_last_q     <= 1'b0;
+      out_raw_user_q     <= '0;
+      out_raw_ecc_q      <= 7'd0;
+      out_rd_addr_q      <= '0;
       seu_valid_q        <= 1'b0;
       seu_addr_q         <= '0;
       seu_bit_q          <= '0;
@@ -338,6 +362,18 @@ module ccsds_cdc_fifo_ecc
       wr_gray_sync1_rd_q <= wr_eff_gray_q;
       wr_gray_sync2_rd_q <= wr_gray_sync1_rd_q;
       wr_bin_sync2_rd_q  <= gray2bin(wr_gray_sync2_rd_q);
+
+      if (out_load) begin
+        out_valid_q    <= 1'b1;
+        out_raw_data_q <= mem_data[rd_ptr_q[ADDR_W-1:0]];
+        out_raw_keep_q <= mem_keep[rd_ptr_q[ADDR_W-1:0]];
+        out_raw_last_q <= mem_last[rd_ptr_q[ADDR_W-1:0]];
+        out_raw_user_q <= mem_user[rd_ptr_q[ADDR_W-1:0]];
+        out_raw_ecc_q  <= mem_ecc [rd_ptr_q[ADDR_W-1:0]];
+        out_rd_addr_q  <= rd_ptr_q[ADDR_W-1:0];
+      end else if (rd_fire) begin
+        out_valid_q    <= 1'b0;
+      end
 
       if (seu_inject_en) begin
         seu_valid_q <= 1'b1;

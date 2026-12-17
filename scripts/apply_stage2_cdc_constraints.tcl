@@ -70,10 +70,19 @@ if {[llength $fifo_mem_cells] > 0} {
     puts "INFO (apply_stage2_cdc_constraints.tcl): Constrained [llength $fifo_mem_cells] async FIFO memory cells (8.0 ns -datapath_only)"
 }
 
-#    (d) CLCW / PLCW toggle-handshake payload hold registers -> clk_sys capture registers
-set clcw_hold_cells [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ *clcw_hold_tc_q_reg* || NAME =~ *plcw_hold_tc_q_reg*)}]
-set clcw_cap_cells  [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ *clcw_scheduled_sys_q_reg* || NAME =~ *plcw_scheduled_sys_q_reg*)}]
+#    (d) CLCW / PLCW / SA-readback toggle-handshake payload hold registers -> clk_sys capture registers
+set clcw_hold_cells [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ *clcw_hold_tc_q_reg* || NAME =~ *plcw_hold_tc_q_reg* || NAME =~ *sa_rd_seq_hold_tc_q_reg*)}]
+set clcw_cap_cells  [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ *clcw_scheduled_sys_q_reg* || NAME =~ *plcw_scheduled_sys_q_reg* || NAME =~ *sa_rd_seq_snap_sys_q_reg*)}]
 if {[llength $clcw_hold_cells] > 0 && [llength $clcw_cap_cells] > 0} {
     set_max_delay -datapath_only -from $clcw_hold_cells -to $clcw_cap_cells 10.000
-    puts "INFO (apply_stage2_cdc_constraints.tcl): Constrained CLCW/PLCW toggle-handshake data path (10.0 ns -datapath_only)"
+    puts "INFO (apply_stage2_cdc_constraints.tcl): Constrained [llength $clcw_hold_cells] CLCW/PLCW/SA-rd toggle-handshake hold cells -> [llength $clcw_cap_cells] clk_sys capture cells (10.0 ns -datapath_only)"
+}
+
+#    (e) HIL telemetry 4-phase toggle-handshake payload hold registers (clk_adc 120 MHz) -> clk_sys capture registers (100 MHz)
+#        (LVDS l_clk -> clk_sys *_hold_l_q -> *_snap_sys_q is already covered by set_clock_groups -asynchronous)
+set hil_hold_cells [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && NAME =~ *hil_*_hold_adc_q_reg*}]
+set hil_cap_cells  [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL && NAME =~ *hil_*_snap_sys_q_reg*}]
+if {[llength $hil_hold_cells] > 0 && [llength $hil_cap_cells] > 0} {
+    set_max_delay -datapath_only -from $hil_hold_cells -to $hil_cap_cells 10.000
+    puts "INFO (apply_stage2_cdc_constraints.tcl): Constrained [llength $hil_hold_cells] HIL toggle-handshake hold cells -> [llength $hil_cap_cells] clk_sys capture cells (10.0 ns -datapath_only)"
 }

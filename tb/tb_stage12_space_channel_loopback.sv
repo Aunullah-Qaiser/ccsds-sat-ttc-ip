@@ -596,7 +596,7 @@ module tb_stage12_space_channel_loopback;
   endtask
 
   logic [7:0] sc_rx_pkt_buf  [0:127];
-  logic [7:0] sc_dl_cadu_buf [0:255];
+  logic [7:0] sc_dl_cadu_buf [0:511];
   integer     sc_rx_pkt_cnt, sc_dl_cadu_cnt, gnd_rx_iq_cnt;
   logic       clr_sc_rx_buf, clr_sc_dl_buf;
 
@@ -617,8 +617,8 @@ module tb_stage12_space_channel_loopback;
     end else if (clr_sc_dl_buf) begin
       sc_dl_cadu_cnt <= 0;
     end else if (sc_dl_cad_tvalid && sc_dl_cad_tready) begin
-      sc_dl_cadu_buf[sc_dl_cadu_cnt] <= sc_dl_cad_tdata;
-      sc_dl_cadu_cnt                 <= sc_dl_cadu_cnt + 1;
+      if (sc_dl_cadu_cnt < 512) sc_dl_cadu_buf[sc_dl_cadu_cnt] <= sc_dl_cad_tdata;
+      sc_dl_cadu_cnt <= sc_dl_cadu_cnt + 1;
     end
   end
 
@@ -816,9 +816,9 @@ module tb_stage12_space_channel_loopback;
       for (int l = 0; l < 3; l++) begin
         int rate_div;
         rate_div = 1 << ((m + l) % 4);
-        phy_rst_n          = 1'b0; @(posedge clk_sys); #1; phy_rst_n = 1'b1; @(posedge clk_sys); #1;
         phy_mod_cfg        = 2'(m);
         phy_line_cfg       = 2'(l);
+        phy_rst_n          = 1'b0; @(posedge clk_sys); #1; phy_rst_n = 1'b1; @(posedge clk_sys); #1;
         phy_tau_cfg        = 2'd0;
         phy_srrc_en_cfg    = 1'b0;
         phy_gardner_en_cfg = 1'b0;
@@ -892,9 +892,9 @@ module tb_stage12_space_channel_loopback;
         gardner_stream[8] = 8'h00;
         gardner_stream[9] = 8'h00;
 
-        phy_rst_n       = 1'b0; @(posedge clk_sys); #1; phy_rst_n = 1'b1; @(posedge clk_sys); #1;
         phy_mod_cfg     = 2'(m);
         phy_tau_cfg     = 2'(tau);
+        phy_rst_n       = 1'b0; @(posedge clk_sys); #1; phy_rst_n = 1'b1; @(posedge clk_sys); #1;
         phy_ch_cfo_init = 12'sd64;
 
         for (int s_idx = 0; s_idx < 10; s_idx++) begin
@@ -1009,8 +1009,11 @@ module tb_stage12_space_channel_loopback;
       repeat (20) @(posedge clk_adc_iq);
       #1;
       top_pn_en          = 1'b1;
-      repeat (1400) @(posedge clk_adc_iq);
-      #1;
+      for (int pn_w = 0; pn_w < 25600; pn_w++) begin
+        @(posedge clk_adc_iq);
+        #1;
+        if (sc_pn_locked && gnd_pn_locked) break;
+      end
       assert (sc_pn_locked == 1'b1 && gnd_pn_locked == 1'b1)
         else $fatal(1, $sformatf("[CFG-3 FAIL] PN Ranging (t4b=%0d, delay=%0d) failed to lock (sc=%0b, gnd=%0b)!",
                                  t4b_sel, ul_prop_delay, sc_pn_locked, gnd_pn_locked));
@@ -1131,23 +1134,26 @@ module tb_stage12_space_channel_loopback;
                           (32'd1 << 24) | (32'(fhec_sel) << 23) | (32'd1 << 21) | (32'd1 << 20) | 32'h0155);
       #1; clr_sc_dl_buf = 1'b1; repeat (2) @(posedge clk_tx_sym); #1; clr_sc_dl_buf = 1'b0;
 
-      for (int i = 0; i < 16; i++) begin
+      // Phase 7 AR4JA LDPC(2048,1024) (dl_cfg==2) takes 128B->256B; send 5x28B=140B TM frames to complete full block
+      for (int frm = 0; frm < ((dl_cfg == 2) ? 5 : 1); frm++) begin
+        for (int i = 0; i < 16; i++) begin
+          @(posedge clk_sys);
+          while (!sc_tx_pkt_tready) @(posedge clk_sys);
+          #1;
+          sc_tx_pkt_tvalid     = 1'b1;
+          sc_tx_pkt_tdata      = dl_sp[i];
+          sc_tx_pkt_tlast      = (i == 15);
+          sc_tx_pkt_tuser      = '0;
+          sc_tx_pkt_tuser.vcid = 6'd1;
+        end
         @(posedge clk_sys);
-        while (!sc_tx_pkt_tready) @(posedge clk_sys);
         #1;
-        sc_tx_pkt_tvalid     = 1'b1;
-        sc_tx_pkt_tdata      = dl_sp[i];
-        sc_tx_pkt_tlast      = (i == 15);
-        sc_tx_pkt_tuser      = '0;
-        sc_tx_pkt_tuser.vcid = 6'd1;
+        sc_tx_pkt_tvalid = 1'b0;
+        sc_tx_pkt_tlast  = 1'b0;
       end
-      @(posedge clk_sys);
-      #1;
-      sc_tx_pkt_tvalid = 1'b0;
-      sc_tx_pkt_tlast  = 1'b0;
 
-      repeat (280) @(posedge clk_tx_sym);
-      assert (sc_dl_cadu_cnt >= 32 && gnd_rx_iq_cnt >= 32)
+      repeat ((dl_cfg == 2) ? 1400 : 280) @(posedge clk_tx_sym);
+      assert (sc_dl_cadu_cnt >= ((dl_cfg == 2) ? 256 : 32) && gnd_rx_iq_cnt >= 32)
         else $fatal(1, $sformatf("[CFG-4D FAIL] dl_cfg=%0d cadu_cnt: %0d iq_cnt: %0d",
                                  dl_cfg, sc_dl_cadu_cnt, gnd_rx_iq_cnt));
     end

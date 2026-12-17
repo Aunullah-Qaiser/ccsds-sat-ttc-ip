@@ -70,7 +70,11 @@ set RTL_SV_FILES [list \
     [file normalize "rtl/ccsds_tm_aos_uslp_framer.sv"] \
     [file normalize "rtl/ccsds_dl_rs255_223_enc.sv"] \
     [file normalize "rtl/ccsds_dl_rs255_223_dec.sv"] \
+    [file normalize "rtl/ccsds_ul_short_ldpc_enc.sv"] \
+    [file normalize "rtl/ccsds_dl_ar4ja_ldpc.sv"] \
+    [file normalize "rtl/ccsds_dl_turbo_codec.sv"] \
     [file normalize "rtl/ccsds_dl_turbo_ldpc_enc.sv"] \
+    [file normalize "rtl/ccsds_prox1_session_copp.sv"] \
     [file normalize "rtl/ccsds_conv_viterbi_codec.sv"] \
     [file normalize "rtl/ccsds_fop1_engine.sv"] \
     [file normalize "rtl/ccsds_tc_cltu_framer.sv"] \

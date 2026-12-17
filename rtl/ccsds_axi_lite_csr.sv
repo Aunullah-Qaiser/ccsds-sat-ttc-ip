@@ -66,7 +66,22 @@ module ccsds_axi_lite_csr
   input  logic [15:0] rs_corr_cnt_in    = 16'd0,
   input  logic        phy_carrier_lock_in = 1'b0,
   input  logic        phy_symbol_lock_in  = 1'b0,
-  input  logic signed [15:0] rx_freq_est_in = 16'sd0,
+  input  logic signed [15:0] rx_freq_est_in          = 16'sd0,
+  input  logic [31:0]        sa_rd_seq_in            = 32'd0,
+  input  logic [15:0]        agc_gain_q8_in          = 16'd256,
+  input  logic [2:0]         prox1_session_state_in  = 3'd0,
+  input  logic               prox1_session_active_in = 1'b0,
+  input  logic               prox1_tx_token_held_in  = 1'b0,
+  input  logic               prox1_session_fault_in  = 1'b0,
+  input  logic               prox1_rx_lockout_in     = 1'b0,
+  input  logic               dl_ar4ja_dec_fail_in    = 1'b0,
+  input  logic [1:0]         fop1_state_in           = 2'd0,
+  input  logic [7:0]         fop1_sent_q_count_in    = 8'd0,
+  input  logic [7:0]         prox1_tx_vs_in          = 8'd0,
+  input  logic [7:0]         prox1_tx_nnr_in         = 8'd0,
+  input  logic [7:0]         prox1_rx_vr_in          = 8'd0,
+  input  logic [3:0]         prox1_rx_exp_cnt_in     = 4'd0,
+  input  logic [3:0]         prox1_sent_q_count_in   = 4'd0,
 
   // Decoded TMR-Voted Runtime Configuration Outputs
   output logic [9:0]  spacecraft_id_cfg,
@@ -109,7 +124,28 @@ module ccsds_axi_lite_csr
   // Unified Fault Interrupt & FPGA Configuration Scrubber Trigger Outputs
   output logic        csr_tmr_seu_corrected_pulse,
   output logic        fault_irq_out,
-  output logic        edac_scrub_req_out
+  output logic        edac_scrub_req_out,
+
+  // Extended Phase 2/4/5/7/8 Configuration & Control Pulse Outputs (0x6C, 0x74)
+  output logic        pcm_pm_resid_en_cfg,
+  output logic [1:0]  pcm_pm_mod_idx_cfg,
+  output logic        agc_en_cfg,
+  output logic [2:0]  conv_punct_rate_cfg,
+  output logic        fop1_auto_bc_unlock_en_cfg,
+  output logic        prox1_session_en_cfg,
+  output logic        prox1_is_caller_cfg,
+  output logic [2:0]  prox1_duplex_mode_cfg,
+  output logic [2:0]  prox1_port_id_cfg,
+  output logic [7:0]  fop1_bc_set_vr_val_cfg,
+  output logic [5:0]  dl_ldpc_max_iter_cfg,
+  output logic        prox1_start_session_pulse,
+  output logic        prox1_pass_token_pulse,
+  output logic        prox1_local_nmd_pulse,
+  output logic        prox1_req_plcw_pulse,
+  output logic        prox1_force_reset_pulse,
+  output logic        fop1_bc_unlock_cmd_pulse,
+  output logic        fop1_bc_set_vr_cmd_pulse,
+  output logic        fop1_resume_pulse
 );
 
   // Register Map Offsets (Byte Addresses):
@@ -156,6 +192,15 @@ module ccsds_axi_lite_csr
   logic        sa_wr_en_q;
   logic [15:0] sa_wr_spi_q;
   logic [31:0] sa_wr_seq_low_q;
+  logic [31:0] reg_phy_fec_ext_q;
+  logic        prox1_start_pulse_q;
+  logic        prox1_pass_tok_pulse_q;
+  logic        prox1_local_nmd_pulse_q;
+  logic        prox1_req_plcw_pulse_q;
+  logic        prox1_force_rst_pulse_q;
+  logic        fop1_bc_unlock_pulse_q;
+  logic        fop1_bc_set_vr_pulse_q;
+  logic        fop1_resume_pulse_q;
 
   function automatic logic [31:0] vote32(
     input logic [31:0] a,
@@ -212,8 +257,29 @@ module ccsds_axi_lite_csr
     sa_wr_spi              = sa_wr_spi_q;
     sa_wr_seq_low          = sa_wr_seq_low_q;
 
-    obt_cuc_timestamp_48b  = {obt_coarse_sec_q, obt_fine_subsec_q};
-    fault_irq_out          = voted_cop1_tfdf[24] && ((cnt_uncorr_err_q != 16'd0) || (cnt_sdls_mac_err_q != 16'd0));
+    obt_cuc_timestamp_48b      = {obt_coarse_sec_q, obt_fine_subsec_q};
+    fault_irq_out              = voted_cop1_tfdf[24] && ((cnt_uncorr_err_q != 16'd0) || (cnt_sdls_mac_err_q != 16'd0));
+
+    pcm_pm_resid_en_cfg        = reg_phy_fec_ext_q[0];
+    pcm_pm_mod_idx_cfg         = reg_phy_fec_ext_q[2:1];
+    agc_en_cfg                 = reg_phy_fec_ext_q[3];
+    conv_punct_rate_cfg        = reg_phy_fec_ext_q[6:4];
+    fop1_auto_bc_unlock_en_cfg = reg_phy_fec_ext_q[7];
+    prox1_session_en_cfg       = reg_phy_fec_ext_q[8];
+    prox1_is_caller_cfg        = reg_phy_fec_ext_q[9];
+    prox1_duplex_mode_cfg      = reg_phy_fec_ext_q[12:10];
+    prox1_port_id_cfg          = reg_phy_fec_ext_q[15:13];
+    fop1_bc_set_vr_val_cfg     = reg_phy_fec_ext_q[23:16];
+    dl_ldpc_max_iter_cfg       = reg_phy_fec_ext_q[29:24];
+
+    prox1_start_session_pulse  = prox1_start_pulse_q;
+    prox1_pass_token_pulse     = prox1_pass_tok_pulse_q;
+    prox1_local_nmd_pulse      = prox1_local_nmd_pulse_q;
+    prox1_req_plcw_pulse       = prox1_req_plcw_pulse_q;
+    prox1_force_reset_pulse    = prox1_force_rst_pulse_q;
+    fop1_bc_unlock_cmd_pulse   = fop1_bc_unlock_pulse_q;
+    fop1_bc_set_vr_cmd_pulse   = fop1_bc_set_vr_pulse_q;
+    fop1_resume_pulse          = fop1_resume_pulse_q;
   end
 
   localparam logic [31:0] RESET_SCID_PROTO = 32'h0130_0155; // SCID=0x155,FEC=0(Uncoded),PROTO=0(TM),OCF=1,FECF=1,TC_SEG=1
@@ -242,6 +308,15 @@ module ccsds_axi_lite_csr
       sa_wr_en_q                  <= 1'b0;
       sa_wr_spi_q                 <= 16'h0001;
       sa_wr_seq_low_q             <= 32'd0;
+      reg_phy_fec_ext_q           <= 32'h1900_2402;
+      prox1_start_pulse_q         <= 1'b0;
+      prox1_pass_tok_pulse_q      <= 1'b0;
+      prox1_local_nmd_pulse_q     <= 1'b0;
+      prox1_req_plcw_pulse_q      <= 1'b0;
+      prox1_force_rst_pulse_q     <= 1'b0;
+      fop1_bc_unlock_pulse_q      <= 1'b0;
+      fop1_bc_set_vr_pulse_q      <= 1'b0;
+      fop1_resume_pulse_q         <= 1'b0;
       obt_coarse_sec_q            <= 32'h6530_0000;
       obt_fine_subsec_q           <= 16'h0000;
       cnt_secded_corr_q           <= 16'd0;
@@ -264,6 +339,14 @@ module ccsds_axi_lite_csr
       s_axi_wready                <= 1'b0;
       s_axi_arready               <= 1'b0;
       sa_wr_en_q                  <= 1'b0;
+      prox1_start_pulse_q         <= 1'b0;
+      prox1_pass_tok_pulse_q      <= 1'b0;
+      prox1_local_nmd_pulse_q     <= 1'b0;
+      prox1_req_plcw_pulse_q      <= 1'b0;
+      prox1_force_rst_pulse_q     <= 1'b0;
+      fop1_bc_unlock_pulse_q      <= 1'b0;
+      fop1_bc_set_vr_pulse_q      <= 1'b0;
+      fop1_resume_pulse_q         <= 1'b0;
       csr_tmr_seu_corrected_pulse <= 1'b0;
       edac_scrub_req_out          <= 1'b0;
 
@@ -380,6 +463,17 @@ module ccsds_axi_lite_csr
             dl_preamble_octets_q <= s_axi_wdata[15:8];
           end
           6'h17: rx_freq_init_q <= $signed(s_axi_wdata[15:0]); // 0x5C REG_RX_FREQ_INIT_CFG
+          6'h1B: reg_phy_fec_ext_q <= s_axi_wdata;             // 0x6C REG_PHY_FEC_EXT_CFG
+          6'h1D: begin                                         // 0x74 REG_CTRL_PULSES
+            prox1_start_pulse_q     <= s_axi_wdata[0];
+            prox1_pass_tok_pulse_q  <= s_axi_wdata[1];
+            prox1_local_nmd_pulse_q <= s_axi_wdata[2];
+            prox1_req_plcw_pulse_q  <= s_axi_wdata[3];
+            prox1_force_rst_pulse_q <= s_axi_wdata[4];
+            fop1_bc_unlock_pulse_q  <= s_axi_wdata[8];
+            fop1_bc_set_vr_pulse_q  <= s_axi_wdata[9];
+            fop1_resume_pulse_q     <= s_axi_wdata[10];
+          end
           default: ;
         endcase
       end else if (s_axi_bvalid && s_axi_bready) begin
@@ -418,6 +512,13 @@ module ccsds_axi_lite_csr
           6'h17: s_axi_rdata <= {{16{rx_freq_init_q[15]}}, rx_freq_init_q};
           6'h18: s_axi_rdata <= {14'd0, phy_symbol_lock_in, phy_carrier_lock_in, rs_corr_cnt_in};
           6'h19: s_axi_rdata <= {{16{rx_freq_est_in[15]}}, rx_freq_est_in};
+          6'h1A: s_axi_rdata <= sa_rd_seq_in; // 0x68 REG_SDLS_SA_SEQ_READBACK
+          6'h1B: s_axi_rdata <= reg_phy_fec_ext_q; // 0x6C REG_PHY_FEC_EXT_CFG
+          6'h1C: s_axi_rdata <= {fop1_sent_q_count_in[5:0], fop1_state_in, dl_ar4ja_dec_fail_in,
+                                 prox1_rx_lockout_in, prox1_session_fault_in, prox1_tx_token_held_in,
+                                 prox1_session_active_in, prox1_session_state_in, agc_gain_q8_in}; // 0x70
+          6'h1E: s_axi_rdata <= {prox1_sent_q_count_in, prox1_rx_exp_cnt_in,
+                                 prox1_rx_vr_in, prox1_tx_nnr_in, prox1_tx_vs_in}; // 0x78
           default: s_axi_rdata <= 32'd0;
         endcase
       end else if (s_axi_rvalid && s_axi_rready) begin

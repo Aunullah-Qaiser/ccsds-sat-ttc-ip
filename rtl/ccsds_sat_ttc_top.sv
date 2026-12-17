@@ -273,7 +273,51 @@ module ccsds_sat_ttc_top
   logic [15:0]  csr_sa_wr_spi;
   logic [31:0]  csr_sa_wr_seq_low;
   logic [47:0]  csr_obt_cuc_ts;
+  logic [31:0]  sdls_sa_rd_seq;
+  logic [31:0]  sa_rd_seq_hold_tc_q;
+  logic         sa_rd_seq_tog_tc_q;
+  (* ASYNC_REG = "TRUE" *) logic sa_rd_seq_tog_sys_meta_q, sa_rd_seq_tog_sys_sync_q;
+  logic         sa_rd_seq_ack_sys_q;
+  (* ASYNC_REG = "TRUE" *) logic sa_rd_seq_ack_tc_meta_q,  sa_rd_seq_ack_tc_sync_q;
+  logic [31:0]  sa_rd_seq_snap_sys_q;
   logic         csr_tmr_seu_pulse;
+  logic         csr_pcm_pm_resid_en;
+  logic [1:0]   csr_pcm_pm_mod_idx;
+  logic         csr_agc_en;
+  logic [2:0]   csr_conv_punct_rate;
+  logic         csr_fop1_auto_bc_unlock_en;
+  logic         csr_prox1_session_en;
+  logic         csr_prox1_is_caller;
+  logic [2:0]   csr_prox1_duplex_mode;
+  logic [2:0]   csr_prox1_port_id;
+  logic [7:0]   csr_fop1_bc_set_vr_val;
+  logic [5:0]   csr_dl_ldpc_max_iter;
+  logic         csr_prox1_start_pulse;
+  logic         csr_prox1_pass_tok_pulse;
+  logic         csr_prox1_local_nmd_pulse;
+  logic         csr_prox1_req_plcw_pulse;
+  logic         csr_prox1_force_rst_pulse;
+  logic         csr_fop1_bc_unlock_pulse;
+  logic         csr_fop1_bc_set_vr_pulse;
+  logic         csr_fop1_resume_pulse;
+
+  logic [15:0]  phy_agc_gain_q8;
+  (* ASYNC_REG = "TRUE" *) logic [15:0] phy_agc_gain_sys_meta_q, phy_agc_gain_sys_sync_q;
+  logic [2:0]   prox1_sess_state_sys;
+  logic         prox1_sess_active_sys;
+  logic         prox1_tx_tok_held_sys;
+  logic         prox1_sess_fault_sys;
+  logic         prox1_rx_lockout_sys;
+  logic [7:0]   prox1_tx_vs_sys;
+  logic [7:0]   prox1_tx_nnr_sys;
+  logic [7:0]   prox1_rx_vr_sys;
+  logic [3:0]   prox1_rx_exp_cnt_sys;
+  logic [3:0]   prox1_sent_q_cnt_sys;
+  ccsds_plcw_t  prox1_last_rx_plcw_sys;
+  logic         prox1_last_rx_plcw_val_sys;
+  logic         egse_ar4ja_dec_fail_sys;
+  logic [1:0]   egse_fop1_state_sys;
+  logic [7:0]   egse_fop1_sent_q_cnt_sys;
 
   (* max_fanout = 32 *) logic [2:0] active_proto_mode;
   logic        active_sdls_en;
@@ -353,14 +397,18 @@ module ccsds_sat_ttc_top
   (* ASYNC_REG = "TRUE" *) logic [31:0] flt_debug_meta_q, flt_debug_sync_q;
   logic [31:0] egse_debug_word_sys;
 
-  // Runtime SDLS Provisioning Hardware-Paced 8-Entry CDC Queue (clk_sys 100 MHz -> clk_tc_safe 16 MHz)
+  // Runtime SDLS Provisioning Hardware-Paced 8-Deep Full-64-SA CDC FIFO (clk_sys 100 MHz -> clk_tc_safe 16 MHz)
+  // Preserves full 6-bit csr_sa_wr_addr[5:0] (SAs 0..63) with zero modulo-8 aliasing.
   logic         sa_wr_tog_sys_q;
   logic [5:0]   sa_wr_addr_hold_sys_q;
   logic [15:0]  sa_wr_spi_hold_sys_q;
   logic [31:0]  sa_wr_seq_hold_sys_q;
-  logic [7:0]   sa_pend_bm_sys_q;
-  logic [15:0]  sa_spi_buf_sys_q [0:7];
-  logic [31:0]  sa_seq_buf_sys_q [0:7];
+  logic [5:0]   sa_addr_fifo_sys_q [0:7];
+  logic [15:0]  sa_spi_fifo_sys_q  [0:7];
+  logic [31:0]  sa_seq_fifo_sys_q  [0:7];
+  logic [2:0]   sa_fifo_wr_ptr_q;
+  logic [2:0]   sa_fifo_rd_ptr_q;
+  logic [3:0]   sa_fifo_cnt_q;
   logic [4:0]   sa_cdc_pace_cnt_q;
 
   always_ff @(posedge clk_sys or negedge rst_sys_n) begin
@@ -369,35 +417,43 @@ module ccsds_sat_ttc_top
       sa_wr_addr_hold_sys_q <= 6'd1;
       sa_wr_spi_hold_sys_q  <= 16'h0001;
       sa_wr_seq_hold_sys_q  <= 32'd0;
-      sa_pend_bm_sys_q      <= 8'd0;
+      sa_fifo_wr_ptr_q      <= 3'd0;
+      sa_fifo_rd_ptr_q      <= 3'd0;
+      sa_fifo_cnt_q         <= 4'd0;
       sa_cdc_pace_cnt_q     <= 5'd0;
       for (int k = 0; k < 8; k++) begin
-        sa_spi_buf_sys_q[k] <= 16'h0001;
-        sa_seq_buf_sys_q[k] <= 32'd0;
+        sa_addr_fifo_sys_q[k] <= 6'd0;
+        sa_spi_fifo_sys_q[k]  <= 16'h0001;
+        sa_seq_fifo_sys_q[k]  <= 32'd0;
       end
     end else begin
-      if (csr_sa_wr_en) begin
-        sa_spi_buf_sys_q[csr_sa_wr_addr[2:0]] <= csr_sa_wr_spi;
-        sa_seq_buf_sys_q[csr_sa_wr_addr[2:0]] <= csr_sa_wr_seq_low;
-        sa_pend_bm_sys_q[csr_sa_wr_addr[2:0]] <= 1'b1;
+      logic sa_push, sa_pop;
+      sa_push = csr_sa_wr_en && (sa_fifo_cnt_q < 4'd8);
+      sa_pop  = (sa_cdc_pace_cnt_q == 5'd0) && (sa_fifo_cnt_q != 4'd0);
+
+      if (sa_push) begin
+        sa_addr_fifo_sys_q[sa_fifo_wr_ptr_q] <= csr_sa_wr_addr;
+        sa_spi_fifo_sys_q[sa_fifo_wr_ptr_q]  <= csr_sa_wr_spi;
+        sa_seq_fifo_sys_q[sa_fifo_wr_ptr_q]  <= csr_sa_wr_seq_low;
+        sa_fifo_wr_ptr_q                     <= sa_fifo_wr_ptr_q + 3'd1;
       end
+
       if (sa_cdc_pace_cnt_q != 5'd0) begin
         sa_cdc_pace_cnt_q <= sa_cdc_pace_cnt_q - 5'd1;
-      end else if (|sa_pend_bm_sys_q) begin
-        logic [2:0] sel_sa;
-        sel_sa = 3'd0;
-        for (int k = 7; k >= 0; k--) begin
-          if (sa_pend_bm_sys_q[k]) sel_sa = k[2:0];
-        end
+      end else if (sa_pop) begin
         sa_wr_tog_sys_q       <= ~sa_wr_tog_sys_q;
-        sa_wr_addr_hold_sys_q <= {3'd0, sel_sa};
-        sa_wr_spi_hold_sys_q  <= sa_spi_buf_sys_q[sel_sa];
-        sa_wr_seq_hold_sys_q  <= sa_seq_buf_sys_q[sel_sa];
-        if (!(csr_sa_wr_en && (csr_sa_wr_addr[2:0] == sel_sa))) begin
-          sa_pend_bm_sys_q[sel_sa] <= 1'b0;
-        end
-        sa_cdc_pace_cnt_q <= 5'd24; // 240 ns (> 3.8 clk_tc_safe cycles) between toggle edges
+        sa_wr_addr_hold_sys_q <= sa_addr_fifo_sys_q[sa_fifo_rd_ptr_q];
+        sa_wr_spi_hold_sys_q  <= sa_spi_fifo_sys_q[sa_fifo_rd_ptr_q];
+        sa_wr_seq_hold_sys_q  <= sa_seq_fifo_sys_q[sa_fifo_rd_ptr_q];
+        sa_fifo_rd_ptr_q      <= sa_fifo_rd_ptr_q + 3'd1;
+        sa_cdc_pace_cnt_q     <= 5'd24; // 240 ns (> 3.8 clk_tc_safe cycles) between toggle edges
       end
+
+      unique case ({sa_push, sa_pop})
+        2'b10:   sa_fifo_cnt_q <= sa_fifo_cnt_q + 4'd1;
+        2'b01:   sa_fifo_cnt_q <= sa_fifo_cnt_q - 4'd1;
+        default: sa_fifo_cnt_q <= sa_fifo_cnt_q;
+      endcase
     end
   end
 
@@ -551,15 +607,19 @@ module ccsds_sat_ttc_top
 
   assign evt_sys_pulse = evt_sys_sync_q ^ evt_sys_prev_q;
 
-  // Register LUTRAM FIFO SECDED pulses on clk_sys before CSR/EDAC scrub logic (clears CDC-10/CDC-1)
+  // Register LUTRAM FIFO SECDED pulses & PHY AGC gain on clk_sys before CSR logic
   logic rx_fifo_secded_single_q, rx_fifo_secded_double_q;
   always_ff @(posedge clk_sys or negedge rst_sys_n) begin
     if (!rst_sys_n) begin
       rx_fifo_secded_single_q <= 1'b0;
       rx_fifo_secded_double_q <= 1'b0;
+      phy_agc_gain_sys_meta_q <= 16'd256;
+      phy_agc_gain_sys_sync_q <= 16'd256;
     end else begin
       rx_fifo_secded_single_q <= rx_fifo_secded_single;
       rx_fifo_secded_double_q <= rx_fifo_secded_double;
+      phy_agc_gain_sys_meta_q <= phy_agc_gain_q8;
+      phy_agc_gain_sys_sync_q <= phy_agc_gain_sys_meta_q;
     end
   end
 
@@ -595,12 +655,27 @@ module ccsds_sat_ttc_top
     .pkt_len_err_pulse           (vc_pkt_len_err | reasm_pkt_len_err),
     .sdls_mac_err_pulse          (evt_sys_pulse[6] | ((ROLE_MODE == 1) ? (sdls_auth_done_pulse & ~sdls_auth_ok) : 1'b0)),
     .latest_clcw_in              ((active_proto_mode == PROTO_PROX1) ? ccsds_clcw_t'(plcw_scheduled_sys_q) : clcw_scheduled_sys_q),
-    .latest_plcw_in              (plcw_scheduled_sys_q),
+    .latest_plcw_in              ((csr_prox1_session_en && prox1_last_rx_plcw_val_sys) ? prox1_last_rx_plcw_sys : plcw_scheduled_sys_q),
     .link_debug_mon_in           (link_debug_mon_sys),
     .rs_corr_cnt_in              ((ROLE_MODE == 1) ? egse_rs_corr_cnt_sys : 16'd0),
     .phy_carrier_lock_in         (phy_car_lock_sys_sync_q),
     .phy_symbol_lock_in          (phy_sym_lock_sys_sync_q),
     .rx_freq_est_in              (phy_freq_est_sys_sync_q),
+    .sa_rd_seq_in                (sa_rd_seq_snap_sys_q),
+    .agc_gain_q8_in              (phy_agc_gain_sys_sync_q),
+    .prox1_session_state_in      (prox1_sess_state_sys),
+    .prox1_session_active_in     (prox1_sess_active_sys),
+    .prox1_tx_token_held_in      (prox1_tx_tok_held_sys),
+    .prox1_session_fault_in      (prox1_sess_fault_sys),
+    .prox1_rx_lockout_in         (prox1_rx_lockout_sys),
+    .dl_ar4ja_dec_fail_in        ((ROLE_MODE == 1) ? egse_ar4ja_dec_fail_sys : 1'b0),
+    .fop1_state_in               ((ROLE_MODE == 1) ? egse_fop1_state_sys : 2'd0),
+    .fop1_sent_q_count_in        ((ROLE_MODE == 1) ? egse_fop1_sent_q_cnt_sys : 8'd0),
+    .prox1_tx_vs_in              (prox1_tx_vs_sys),
+    .prox1_tx_nnr_in             (prox1_tx_nnr_sys),
+    .prox1_rx_vr_in              (prox1_rx_vr_sys),
+    .prox1_rx_exp_cnt_in         (prox1_rx_exp_cnt_sys),
+    .prox1_sent_q_count_in       (prox1_sent_q_cnt_sys),
     .spacecraft_id_cfg           (csr_scid_10b),
     .uslp_scid_cfg               (csr_scid_16b),
     .proto_mode_cfg              (csr_proto_mode),
@@ -635,7 +710,26 @@ module ccsds_sat_ttc_top
     .obt_cuc_timestamp_48b       (csr_obt_cuc_ts),
     .csr_tmr_seu_corrected_pulse (csr_tmr_seu_pulse),
     .fault_irq_out               (fault_irq_out),
-    .edac_scrub_req_out          (edac_scrub_req_out)
+    .edac_scrub_req_out          (edac_scrub_req_out),
+    .pcm_pm_resid_en_cfg         (csr_pcm_pm_resid_en),
+    .pcm_pm_mod_idx_cfg          (csr_pcm_pm_mod_idx),
+    .agc_en_cfg                  (csr_agc_en),
+    .conv_punct_rate_cfg         (csr_conv_punct_rate),
+    .fop1_auto_bc_unlock_en_cfg  (csr_fop1_auto_bc_unlock_en),
+    .prox1_session_en_cfg        (csr_prox1_session_en),
+    .prox1_is_caller_cfg         (csr_prox1_is_caller),
+    .prox1_duplex_mode_cfg       (csr_prox1_duplex_mode),
+    .prox1_port_id_cfg           (csr_prox1_port_id),
+    .fop1_bc_set_vr_val_cfg      (csr_fop1_bc_set_vr_val),
+    .dl_ldpc_max_iter_cfg        (csr_dl_ldpc_max_iter),
+    .prox1_start_session_pulse   (csr_prox1_start_pulse),
+    .prox1_pass_token_pulse      (csr_prox1_pass_tok_pulse),
+    .prox1_local_nmd_pulse       (csr_prox1_local_nmd_pulse),
+    .prox1_req_plcw_pulse        (csr_prox1_req_plcw_pulse),
+    .prox1_force_reset_pulse     (csr_prox1_force_rst_pulse),
+    .fop1_bc_unlock_cmd_pulse    (csr_fop1_bc_unlock_pulse),
+    .fop1_bc_set_vr_cmd_pulse    (csr_fop1_bc_set_vr_pulse),
+    .fop1_resume_pulse           (csr_fop1_resume_pulse)
   );
 
   //---------------------------------------------------------------------------
@@ -664,6 +758,9 @@ module ccsds_sat_ttc_top
   (* ASYNC_REG = "TRUE" *) logic               xband_adc_meta_q,     xband_adc_sync_q;
   (* ASYNC_REG = "TRUE" *) logic               pn_en_adc_meta_q,     pn_en_adc_sync_q;
   (* ASYNC_REG = "TRUE" *) logic               pn_t4b_adc_meta_q,    pn_t4b_adc_sync_q;
+  (* ASYNC_REG = "TRUE" *) logic               pcm_pm_resid_meta_q,  pcm_pm_resid_sync_q;
+  (* ASYNC_REG = "TRUE" *) logic [1:0]         pcm_pm_idx_meta_q,    pcm_pm_idx_sync_q;
+  (* ASYNC_REG = "TRUE" *) logic               agc_en_meta_q,        agc_en_sync_q;
 
   always_ff @(posedge clk_adc_iq or negedge rst_adc_n) begin
     if (!rst_adc_n) begin
@@ -687,6 +784,12 @@ module ccsds_sat_ttc_top
       pn_en_adc_sync_q     <= 1'b0;
       pn_t4b_adc_meta_q    <= 1'b0;
       pn_t4b_adc_sync_q    <= 1'b0;
+      pcm_pm_resid_meta_q  <= 1'b0;
+      pcm_pm_resid_sync_q  <= 1'b0;
+      pcm_pm_idx_meta_q    <= 2'd1;
+      pcm_pm_idx_sync_q    <= 2'd1;
+      agc_en_meta_q        <= 1'b0;
+      agc_en_sync_q        <= 1'b0;
     end else begin
       srrc_en_meta_q       <= csr_srrc_4sps_en;
       srrc_en_sync_q       <= srrc_en_meta_q;
@@ -708,6 +811,12 @@ module ccsds_sat_ttc_top
       pn_en_adc_sync_q     <= pn_en_adc_meta_q;
       pn_t4b_adc_meta_q    <= pn_t4b_mode_cfg;
       pn_t4b_adc_sync_q    <= pn_t4b_adc_meta_q;
+      pcm_pm_resid_meta_q  <= csr_pcm_pm_resid_en;
+      pcm_pm_resid_sync_q  <= pcm_pm_resid_meta_q;
+      pcm_pm_idx_meta_q    <= csr_pcm_pm_mod_idx;
+      pcm_pm_idx_sync_q    <= pcm_pm_idx_meta_q;
+      agc_en_meta_q        <= csr_agc_en;
+      agc_en_sync_q        <= agc_en_meta_q;
     end
   end
 
@@ -759,7 +868,11 @@ module ccsds_sat_ttc_top
     .tx_iq_ready_in           (tx_iq_ready_in),
     .rx_soft_valid_out        (phy_rx_soft_valid),
     .rx_soft_llr_i_out        (phy_rx_soft_llr_i),
-    .rx_soft_llr_q_out        (phy_rx_soft_llr_q)
+    .rx_soft_llr_q_out        (phy_rx_soft_llr_q),
+    .pcm_pm_resid_en_cfg      (pcm_pm_resid_sync_q),
+    .pcm_pm_mod_idx_cfg       (pcm_pm_idx_sync_q),
+    .agc_en_cfg               (agc_en_sync_q),
+    .agc_gain_q8_out          (phy_agc_gain_q8)
   );
 
   ccsds_pn_ranging u_pn_ranging (
@@ -1385,6 +1498,7 @@ module ccsds_sat_ttc_top
         .sa_wr_addr                 ((ROLE_MODE == 1) ? csr_sa_wr_addr : tc_sa_wr_addr_sync_q),
         .sa_wr_spi                  ((ROLE_MODE == 1) ? csr_sa_wr_spi : tc_sa_wr_spi_sync_q),
         .sa_wr_seq_low              ((ROLE_MODE == 1) ? csr_sa_wr_seq_low : tc_sa_wr_seq_sync_q),
+        .sa_rd_seq_out              (sdls_sa_rd_seq),
         .s_axis_rx_tvalid           ((ROLE_MODE == 1) ? egse_dl_sdls_in_tvalid : ul_sdls_fifo_tvalid),
         .s_axis_rx_tready           (sdls_rx_in_tready),
         .s_axis_rx_tdata            ((ROLE_MODE == 1) ? egse_dl_sdls_in_tdata : ul_sdls_fifo_tdata),
@@ -1522,8 +1636,49 @@ module ccsds_sat_ttc_top
     .farm_reject_pulse       (farm_reject_pulse),
     .clcw_scheduled_out      (clcw_scheduled_tc),
     .clcw_valid_pulse        (clcw_valid_pulse_tc),
-    .tmr_seu_corrected_pulse (farm_tmr_seu_pulse)
+    .tmr_seu_corrected_pulse (farm_tmr_seu_pulse),
+    .cmd_loss_recovery_out   ()
   );
+
+  // Closed-loop 4-phase toggle-handshake snapshot for SA sequence readback (CSR 0x68)
+  // Prevents multi-bit tearing when clk_sys reads while clk_tc_safe increments sa_seq_ram.
+  always_ff @(posedge clk_tc_safe or negedge rst_tc_n) begin
+    if (!rst_tc_n) begin
+      sa_rd_seq_ack_tc_meta_q <= 1'b0;
+      sa_rd_seq_ack_tc_sync_q <= 1'b0;
+      sa_rd_seq_hold_tc_q     <= 32'd0;
+      sa_rd_seq_tog_tc_q      <= 1'b0;
+    end else begin
+      sa_rd_seq_ack_tc_meta_q <= sa_rd_seq_ack_sys_q;
+      sa_rd_seq_ack_tc_sync_q <= sa_rd_seq_ack_tc_meta_q;
+      if ((sa_rd_seq_tog_tc_q == sa_rd_seq_ack_tc_sync_q) &&
+          ((ENABLE_SDLS ? sdls_sa_rd_seq : 32'd0) != sa_rd_seq_hold_tc_q)) begin
+        sa_rd_seq_hold_tc_q <= ENABLE_SDLS ? sdls_sa_rd_seq : 32'd0;
+        sa_rd_seq_tog_tc_q  <= ~sa_rd_seq_tog_tc_q;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_sys or negedge rst_sys_n) begin
+    if (!rst_sys_n) begin
+      sa_rd_seq_tog_sys_meta_q <= 1'b0;
+      sa_rd_seq_tog_sys_sync_q <= 1'b0;
+      sa_rd_seq_ack_sys_q      <= 1'b0;
+      sa_rd_seq_snap_sys_q     <= 32'd0;
+    end else if (ROLE_MODE == 1) begin
+      sa_rd_seq_tog_sys_meta_q <= 1'b0;
+      sa_rd_seq_tog_sys_sync_q <= 1'b0;
+      sa_rd_seq_ack_sys_q      <= 1'b0;
+      sa_rd_seq_snap_sys_q     <= ENABLE_SDLS ? sdls_sa_rd_seq : 32'd0;
+    end else begin
+      sa_rd_seq_tog_sys_meta_q <= sa_rd_seq_tog_tc_q;
+      sa_rd_seq_tog_sys_sync_q <= sa_rd_seq_tog_sys_meta_q;
+      if (sa_rd_seq_tog_sys_sync_q != sa_rd_seq_ack_sys_q) begin
+        sa_rd_seq_snap_sys_q <= sa_rd_seq_hold_tc_q;
+        sa_rd_seq_ack_sys_q  <= sa_rd_seq_tog_sys_sync_q;
+      end
+    end
+  end
 
   // Toggle CDC Synchronizer for CLCW & PLCW from clk_tc_safe into clk_sys
   ccsds_clcw_t clcw_hold_tc_q;
@@ -1690,6 +1845,19 @@ module ccsds_sat_ttc_top
     .rollback_overflow_err    (rx_fifo_ovf_unused)
   );
 
+  // 2-FF ASYNC_REG Synchronizer for ul_frame_crc_ok (clk_tc -> clk_sys)
+  (* ASYNC_REG = "TRUE" *) logic ul_frame_crc_ok_sys_meta_q, ul_frame_crc_ok_sys_sync_q;
+
+  always_ff @(posedge clk_sys or negedge rst_sys_n) begin
+    if (!rst_sys_n) begin
+      ul_frame_crc_ok_sys_meta_q <= 1'b0;
+      ul_frame_crc_ok_sys_sync_q <= 1'b0;
+    end else begin
+      ul_frame_crc_ok_sys_meta_q <= ul_frame_crc_ok;
+      ul_frame_crc_ok_sys_sync_q <= ul_frame_crc_ok_sys_meta_q;
+    end
+  end
+
   // 1-Stage AXI4-Stream Pipeline Slice between u_rx_commit_cdc_fifo SECDED and u_reassembler
   logic [7:0]           rx_pipe_tdata_q;
   logic                 rx_pipe_tvalid_q;
@@ -1747,19 +1915,51 @@ module ccsds_sat_ttc_top
     m_axis_rx_pkt_tuser              = '0;
     m_axis_rx_pkt_tuser.vcid         = parsed_tc_hdr.vcid;
     m_axis_rx_pkt_tuser.map_id       = parsed_tc_seg_hdr.map_id;
-    m_axis_rx_pkt_tuser.crc_err      = ~ul_frame_crc_ok;
+    m_axis_rx_pkt_tuser.crc_err      = ~ul_frame_crc_ok_sys_sync_q;
     m_axis_rx_pkt_tuser.sdls_mac_err = ~sdls_auth_ok;
   end
 
   //---------------------------------------------------------------------------
   // 5. Downlink VC Arbiter, Framer, Outer FEC, Scrambler & High-Watermark FIFO
   //---------------------------------------------------------------------------
-  logic tx_pkt_committed_q;
+  // Flight-grade pending-frame queue for back-to-back OBC Space Packet bursts:
+  // u_vc_arb buffers up to 2048B in pkt_buf; track committed valid packets
+  // (after u_vc_arb's 1-cycle length validator) and assert request_next_frame
+  // strictly when u_vc_arb is idle and ready to launch the next TFDF frame.
+  logic       tx_pkt_tlast_d1_q;
+  logic [9:0] tx_pending_frames_q;
+  logic       vc_frame_active_q;
+  logic       tx_pkt_commit_ok;
+  logic       tx_req_next_frame;
+  logic       vc_frame_done_hs;
+
+  assign tx_pkt_commit_ok  = tx_pkt_tlast_d1_q && !vc_pkt_len_err;
+  assign vc_frame_done_hs  = vc_tfdf_tvalid && vc_tfdf_tready && vc_tfdf_tlast;
+  assign tx_req_next_frame = (!vc_frame_active_q) && (tx_pending_frames_q != 10'd0) &&
+                             (!vc_tfdf_tvalid || vc_tfdf_tready);
+
   always_ff @(posedge clk_sys or negedge rst_sys_n) begin
     if (!rst_sys_n) begin
-      tx_pkt_committed_q <= 1'b0;
+      tx_pkt_tlast_d1_q   <= 1'b0;
+      tx_pending_frames_q <= 10'd0;
+      vc_frame_active_q   <= 1'b0;
     end else begin
-      tx_pkt_committed_q <= s_axis_tx_pkt_tvalid && s_axis_tx_pkt_tready && s_axis_tx_pkt_tlast;
+      tx_pkt_tlast_d1_q <= (ROLE_MODE != 1) && s_axis_tx_pkt_tvalid &&
+                           s_axis_tx_pkt_tready && s_axis_tx_pkt_tlast;
+
+      if (tx_pkt_commit_ok && !tx_req_next_frame) begin
+        if (tx_pending_frames_q != 10'h3FF) begin
+          tx_pending_frames_q <= tx_pending_frames_q + 10'd1;
+        end
+      end else if (!tx_pkt_commit_ok && tx_req_next_frame) begin
+        tx_pending_frames_q <= tx_pending_frames_q - 10'd1;
+      end
+
+      if (tx_req_next_frame) begin
+        vc_frame_active_q <= 1'b1;
+      end else if (vc_frame_done_hs) begin
+        vc_frame_active_q <= 1'b0;
+      end
     end
   end
 
@@ -1769,7 +1969,7 @@ module ccsds_sat_ttc_top
     .clk                 (clk_sys),
     .rst_n               (rst_sys_n),
     .tfdf_byte_len_cfg   (csr_tfdf_len),
-    .request_next_frame  (tx_pkt_committed_q),
+    .request_next_frame  (tx_req_next_frame),
     .s_axis_pkt_tdata    (s_axis_tx_pkt_tdata),
     .s_axis_pkt_vcid     (s_axis_tx_pkt_tuser.vcid[2:0]),
     .s_axis_pkt_tvalid   ((ROLE_MODE == 1) ? 1'b0 : s_axis_tx_pkt_tvalid),
@@ -1817,6 +2017,91 @@ module ccsds_sat_ttc_top
     .m_axis_frame_tvalid   (dl_frame_tvalid),
     .m_axis_frame_tready   (dl_frame_tready),
     .m_axis_frame_tlast    (dl_frame_tlast)
+  );
+
+  // Phase 8 CCSDS 211.0-B-6 Proximity-1 Session Establishment, Hailing & COP-P Engine
+  // Active when active_proto_mode == PROTO_PROX1 && csr_prox1_session_en == 1'b1
+  logic        prox1_user_tx_tready_u;
+  logic [7:0]  prox1_user_rx_tdata_u;
+  logic        prox1_user_rx_tvalid_u;
+  logic        prox1_user_rx_tlast_u;
+  logic        prox1_user_rx_qos_u;
+  logic [7:0]  prox1_user_rx_seq_u;
+  logic [7:0]  prox1_link_tx_tdata_u;
+  logic        prox1_link_tx_tvalid_u;
+  logic        prox1_link_tx_tlast_u;
+  logic        prox1_link_rx_tready_u;
+  logic        prox1_sess_closed_u;
+  logic [2:0]  prox1_neg_duplex_u;
+  logic [12:0] prox1_neg_tx_p_u, prox1_neg_rx_p_u, prox1_neg_ext_p_u;
+  logic [15:0] prox1_retx_cnt_u;
+
+  ccsds_prox1_session_copp #(
+    .Q_DEPTH_LOG2  (3),
+    .MAX_PAYLOAD_B (256)
+  ) u_prox1_session (
+    .clk                  (clk_sys),
+    .rst_n                (rst_sys_n),
+    .cfg_is_caller        (csr_prox1_is_caller),
+    .cfg_local_scid       (csr_scid_10b),
+    .cfg_remote_scid      (csr_scid_10b),
+    .cfg_pcid             (1'b0),
+    .cfg_port_id          (csr_prox1_port_id),
+    .cfg_duplex_mode      (csr_prox1_duplex_mode),
+    .cfg_tx_param_bits    (13'h0A55),
+    .cfg_rx_param_bits    (13'h0C33),
+    .cfg_pl_ext_bits      (13'h0000),
+    .cfg_send_pl_ext      (1'b0),
+    .cfg_window_half_w    (csr_win_half_w),
+    .cfg_t_hail_cycles    (16'd4096),
+    .cfg_hail_retry_max   (4'd3),
+    .cfg_t_retrans_cycles (16'd2048),
+    .cfg_retrans_limit    (4'd4),
+    .phy_no_rf_avail      (~phy_car_lock_sys_sync_q),
+    .phy_no_bit_lock      (~phy_sym_lock_sys_sync_q),
+    .rx_wait_flag_in      (1'b0),
+    .start_session_pulse  (csr_prox1_session_en && csr_prox1_start_pulse),
+    .pass_token_pulse     (csr_prox1_session_en && csr_prox1_pass_tok_pulse),
+    .local_nmd_pulse      (csr_prox1_session_en && csr_prox1_local_nmd_pulse),
+    .req_plcw_pulse       (csr_prox1_session_en && csr_prox1_req_plcw_pulse),
+    .force_reset_pulse    ((!csr_prox1_session_en) || csr_prox1_force_rst_pulse),
+    .s_user_tx_tdata      (s_axis_tx_pkt_tdata),
+    .s_user_tx_tvalid     (csr_prox1_session_en && (active_proto_mode == PROTO_PROX1) && s_axis_tx_pkt_tvalid),
+    .s_user_tx_tready     (prox1_user_tx_tready_u),
+    .s_user_tx_tlast      (s_axis_tx_pkt_tlast),
+    .s_user_tx_qos_exp    (1'b0),
+    .m_user_rx_tdata      (prox1_user_rx_tdata_u),
+    .m_user_rx_tvalid     (prox1_user_rx_tvalid_u),
+    .m_user_rx_tlast      (prox1_user_rx_tlast_u),
+    .m_user_rx_qos_exp    (prox1_user_rx_qos_u),
+    .m_user_rx_seq_num    (prox1_user_rx_seq_u),
+    .m_link_tx_tdata      (prox1_link_tx_tdata_u),
+    .m_link_tx_tvalid     (prox1_link_tx_tvalid_u),
+    .m_link_tx_tready     (1'b1),
+    .m_link_tx_tlast      (prox1_link_tx_tlast_u),
+    .s_link_rx_tdata      (rx_pipe_tdata_q),
+    .s_link_rx_tvalid     (csr_prox1_session_en && (active_proto_mode == PROTO_PROX1) && rx_pipe_tvalid_q),
+    .s_link_rx_tready     (prox1_link_rx_tready_u),
+    .s_link_rx_tlast      (rx_pipe_tlast_q),
+    .s_link_rx_crc_ok     (ul_frame_crc_ok_sys_sync_q),
+    .session_state        (prox1_sess_state_sys),
+    .session_active       (prox1_sess_active_sys),
+    .tx_token_held        (prox1_tx_tok_held_sys),
+    .session_closed_pulse (prox1_sess_closed_u),
+    .session_fault        (prox1_sess_fault_sys),
+    .neg_duplex_mode      (prox1_neg_duplex_u),
+    .neg_tx_param_bits    (prox1_neg_tx_p_u),
+    .neg_rx_param_bits    (prox1_neg_rx_p_u),
+    .neg_pl_ext_bits      (prox1_neg_ext_p_u),
+    .tx_vs_out            (prox1_tx_vs_sys),
+    .tx_nnr_out           (prox1_tx_nnr_sys),
+    .rx_vr_out            (prox1_rx_vr_sys),
+    .rx_exp_cnt_out       (prox1_rx_exp_cnt_sys),
+    .rx_lockout_out       (prox1_rx_lockout_sys),
+    .sent_q_count_out     (prox1_sent_q_cnt_sys),
+    .retrans_count_out    (prox1_retx_cnt_u),
+    .last_rx_plcw_out     (prox1_last_rx_plcw_sys),
+    .last_rx_plcw_valid   (prox1_last_rx_plcw_val_sys)
   );
 
   logic        dl_is_rs_mode;
@@ -2410,6 +2695,7 @@ module ccsds_sat_ttc_top
         end
       end
 
+      logic egse_fop1_ad_tready_u;
       ccsds_fop1_engine u_egse_fop1 (
         .clk                       (clk_sys),
         .rst_n                     (rst_sys_n),
@@ -2425,8 +2711,29 @@ module ccsds_sat_ttc_top
         .fop1_retransmit_pulse_out (egse_retx_pulse),
         .fop1_replay_from_seq_out  (egse_replay_seq),
         .fop1_unlock_req_out       (egse_unlock_req),
+        .fop1_alert_tx_limit_out   (),
         .fop1_ack_cnt_out          (egse_ack_cnt),
-        .fop1_retransmit_cnt_out   (egse_retx_cnt)
+        .fop1_retransmit_cnt_out   (egse_retx_cnt),
+        .auto_bc_unlock_en_cfg     (csr_fop1_auto_bc_unlock_en),
+        .bc_unlock_cmd_pulse       (csr_fop1_bc_unlock_pulse),
+        .bc_set_vr_cmd_pulse       (csr_fop1_bc_set_vr_pulse),
+        .bc_set_vr_val_in          (csr_fop1_bc_set_vr_val),
+        .fop1_resume_pulse         (csr_fop1_resume_pulse),
+        .s_axis_ad_tvalid          (1'b0),
+        .s_axis_ad_tready          (egse_fop1_ad_tready_u),
+        .s_axis_ad_tdata           (8'd0),
+        .s_axis_ad_tlast           (1'b0),
+        .s_axis_ad_len_in          (10'd0),
+        .m_axis_fop_tvalid         (),
+        .m_axis_fop_tready         (1'b1),
+        .m_axis_fop_tdata          (),
+        .m_axis_fop_tlast          (),
+        .m_axis_fop_ns_out         (),
+        .m_axis_fop_len_out        (),
+        .m_axis_fop_is_bc_out      (),
+        .m_axis_fop_is_retx_out    (),
+        .fop1_state_out            (egse_fop1_state_sys),
+        .fop1_sent_q_count_out     (egse_fop1_sent_q_cnt_sys)
       );
 
       ccsds_tc_cltu_framer u_egse_tc_framer (
@@ -2472,139 +2779,178 @@ module ccsds_sat_ttc_top
         .cltu_codeblock_cnt_out (egse_cb_cnt)
       );
 
-      // Official CCSDS 231.1-O-1 Table 2-1 Uplink Short-Block LDPC(128,64) CLTU Encoder (when ul_ldpc_mode_en == 1'b1)
-      localparam logic [63:0] EGSE_LDPC128_W_ROW [0:63] = '{
-        64'h0E69166BEF4C0BC2, 64'h87348B3577A605E1, 64'h439AC59A3BD382F0, 64'h21CD62CD9DE94178,
-        64'h90E6B166CEF420BC, 64'h487358B3677A105E, 64'hA439AC5933BD082F, 64'hD21CD62C99DE8417,
-        64'h690E6B164CEFC20B, 64'h3487358BA677E105, 64'h9A439AC5D33BF082, 64'hCD21CD62E99D7841,
-        64'hE69066B1F4CEBC20, 64'h7348B3587A675E10, 64'h39A459ACBD332F08, 64'h1CD22CD6DE991784,
-        64'h7766137EBB248418, 64'h3BB309BF5D92420C, 64'h9DD984DF2EC92106, 64'hCEECC26F97641083,
-        64'h6776E1374BB28841, 64'h33BBF09B25D9C420, 64'h99DDF84D92EC6210, 64'hCCEEFC2649763108,
-        64'h66777E1324BB1884, 64'hB33BBF09925D0C42, 64'hD99DDF84C92E0621, 64'hECCE6FC264978310,
-        64'h766737E1B24B4188, 64'hBB339BF0D92520C4, 64'hDD994DF8EC921062, 64'hEECC26FC76490831,
-        64'hC480FEB9CD53A713, 64'h6240FF5CE6A9D389, 64'h31207FAEF354E9C4, 64'h18903FD779AA74E2,
-        64'h0C489FEB3CD53A71, 64'h0624CFF59E6A9D38, 64'h0312E7FA4F354E9C, 64'h018973FDA79A274E,
-        64'h80C4B9FE53CD13A7, 64'h40625CFFA9E689D3, 64'h2031AE7F54F3C4E9, 64'h9018D73FAA79E274,
-        64'h480CEB9FD53C713A, 64'h2406F5CF6A9E389D, 64'h1203FAE7354F9C4E, 64'h8901FD739AA74E27,
-        64'h4EAA22FA465EEA11, 64'h2755117D232FF508, 64'h93AA88BE91977A84, 64'h49D5445FC8CB3D42,
-        64'hA4EAA22FE4651EA1, 64'h5275D117F2328F50, 64'hA93AE88B791947A8, 64'h549DF445BC8C23D4,
-        64'hAA4EFA225E4611EA, 64'h55277D112F2308F5, 64'hAA93BE889791847A, 64'hD5495F44CBC8423D,
-        64'hEAA42FA265E4A11E, 64'h755217D132F2508F, 64'h3AA98BE81979A847, 64'h9D5445F48CBCD423
-      };
-
+      // Phase 6 CCSDS 231.0-B-4 Uplink Short-Block LDPC(128,64) & LDPC(512,256) CLTU Encoder
+      // (ul_fec_override_en == 2'd3 -> LDPC(128,64), ul_fec_override_en == 2'd2 -> LDPC(512,256))
       typedef enum logic [2:0] {
         EGSE_LDPC_IDLE    = 3'd0,
         EGSE_LDPC_START   = 3'd1,
-        EGSE_LDPC_COLLECT = 3'd2,
+        EGSE_LDPC_FEED    = 3'd2,
         EGSE_LDPC_PAD     = 3'd3,
-        EGSE_LDPC_PAR     = 3'd4,
+        EGSE_LDPC_DRAIN   = 3'd4,
         EGSE_LDPC_TAIL    = 3'd5
       } egse_ldpc_state_e;
 
       egse_ldpc_state_e egse_ldpc_state_q;
-      logic [2:0]       egse_ldpc_idx_q;
-      logic [63:0]      egse_ldpc_par64_q;
+      logic             egse_ldpc_512_q;
+      logic [4:0]       egse_ldpc_idx_q;
       logic [7:0]       egse_ldpc_lfsr_q;
       logic             egse_ldpc_done_pend_q;
       logic [7:0]       egse_ldpc_first_b_q;
       logic             egse_ldpc_first_last_q;
       logic             egse_ldpc_first_pend_q;
+
+      logic             egse_ldpc_enc_in_valid;
+      logic [7:0]       egse_ldpc_enc_in_data;
+      logic             egse_ldpc_enc_in_last;
+      logic             egse_ldpc_enc_in_ready;
+      logic [7:0]       egse_ldpc_enc_out_data;
+      logic             egse_ldpc_enc_out_valid;
+      logic             egse_ldpc_enc_out_last;
+      logic             egse_ldpc_enc_out_ready;
+      logic             egse_ldpc_cb_b_u, egse_ldpc_cb_s_u, egse_ldpc_cb_v_u, egse_ldpc_cb_l_u;
+
       logic             egse_ldpc_tc_tready;
       logic             egse_ldpc_cltu_tvalid;
       logic [7:0]       egse_ldpc_cltu_tdata;
       logic             egse_ldpc_cltu_tlast;
+      logic             egse_ldpc_hdr_tvalid_q;
+      logic [7:0]       egse_ldpc_hdr_tdata_q;
+      logic             egse_ldpc_hdr_tlast_q;
 
-      assign egse_ldpc_tc_tready = (egse_ldpc_state_q == EGSE_LDPC_IDLE ||
-                                   (egse_ldpc_state_q == EGSE_LDPC_COLLECT && !egse_ldpc_first_pend_q)) &&
-                                   egse_cltu_tready;
-      assign egse_tc_tready      = ul_ldpc_mode_en ? egse_ldpc_tc_tready   : egse_bch_tc_tready;
-      assign egse_cltu_tvalid    = ul_ldpc_mode_en ? egse_ldpc_cltu_tvalid : egse_bch_cltu_tvalid;
-      assign egse_cltu_tdata     = ul_ldpc_mode_en ? egse_ldpc_cltu_tdata  : egse_bch_cltu_tdata;
-      assign egse_cltu_tlast     = ul_ldpc_mode_en ? egse_ldpc_cltu_tlast  : egse_bch_cltu_tlast;
+      logic [4:0]       egse_ldpc_blk_lim;
+      assign egse_ldpc_blk_lim = egse_ldpc_512_q ? 5'd31 : 5'd7;
+
+      ccsds_ul_short_ldpc_enc u_egse_ul_ldpc_enc (
+        .clk              (clk_sys),
+        .rst_n            (rst_sys_n),
+        .ldpc_mode_512_en (egse_ldpc_512_q),
+        .tc_rand_en       (1'b0), // Continuous CLTU h_TC(x) randomization applied in wrapper below
+        .s_axis_tdata     (egse_ldpc_enc_in_data),
+        .s_axis_tvalid    (egse_ldpc_enc_in_valid),
+        .s_axis_tready    (egse_ldpc_enc_in_ready),
+        .s_axis_tlast     (egse_ldpc_enc_in_last),
+        .m_axis_tdata     (egse_ldpc_enc_out_data),
+        .m_axis_tvalid    (egse_ldpc_enc_out_valid),
+        .m_axis_tready    (egse_ldpc_enc_out_ready),
+        .m_axis_tlast     (egse_ldpc_enc_out_last),
+        .cb_bit_out       (egse_ldpc_cb_b_u),
+        .cb_start_out     (egse_ldpc_cb_s_u),
+        .cb_valid_out     (egse_ldpc_cb_v_u),
+        .cb_last_out      (egse_ldpc_cb_l_u)
+      );
+
+      logic [7:0] egse_ldpc_pn_byte;
+      logic [7:0] egse_ldpc_nxt_lfsr;
+      always_comb begin
+        logic [7:0] cur_l, pn_b;
+        logic       fb_b;
+        cur_l = egse_ldpc_lfsr_q;
+        pn_b  = 8'h00;
+        for (int i = 0; i < 8; i++) begin
+          pn_b  = {pn_b[6:0], cur_l[0]};
+          fb_b  = ^(cur_l & 8'h5F);
+          cur_l = {fb_b, cur_l[7:1]};
+        end
+        egse_ldpc_pn_byte  = pn_b;
+        egse_ldpc_nxt_lfsr = cur_l;
+      end
+
+      always_comb begin
+        egse_ldpc_enc_in_valid = 1'b0;
+        egse_ldpc_enc_in_data  = 8'h00;
+        egse_ldpc_enc_in_last  = 1'b0;
+        if (egse_ldpc_state_q == EGSE_LDPC_FEED) begin
+          if (egse_ldpc_first_pend_q) begin
+            egse_ldpc_enc_in_valid = 1'b1;
+            egse_ldpc_enc_in_data  = egse_ldpc_first_b_q ^ egse_ldpc_pn_byte;
+            egse_ldpc_enc_in_last  = (egse_ldpc_idx_q == egse_ldpc_blk_lim);
+          end else if (egse_tc_tvalid && ul_ldpc_mode_en) begin
+            egse_ldpc_enc_in_valid = 1'b1;
+            egse_ldpc_enc_in_data  = egse_tc_tdata ^ egse_ldpc_pn_byte;
+            egse_ldpc_enc_in_last  = (egse_ldpc_idx_q == egse_ldpc_blk_lim);
+          end
+        end else if (egse_ldpc_state_q == EGSE_LDPC_PAD) begin
+          egse_ldpc_enc_in_valid = 1'b1;
+          egse_ldpc_enc_in_data  = 8'h55 ^ egse_ldpc_pn_byte;
+          egse_ldpc_enc_in_last  = (egse_ldpc_idx_q == egse_ldpc_blk_lim);
+        end
+      end
+
+      assign egse_ldpc_tc_tready     = ((egse_ldpc_state_q == EGSE_LDPC_IDLE) && egse_cltu_tready) ||
+                                       ((egse_ldpc_state_q == EGSE_LDPC_FEED) && !egse_ldpc_first_pend_q && egse_ldpc_enc_in_ready);
+      assign egse_ldpc_enc_out_ready = (!egse_ldpc_hdr_tvalid_q) && egse_cltu_tready;
+
+      assign egse_ldpc_cltu_tvalid   = egse_ldpc_hdr_tvalid_q ? 1'b1                 : egse_ldpc_enc_out_valid;
+      assign egse_ldpc_cltu_tdata    = egse_ldpc_hdr_tvalid_q ? egse_ldpc_hdr_tdata_q : egse_ldpc_enc_out_data;
+      assign egse_ldpc_cltu_tlast    = egse_ldpc_hdr_tvalid_q ? egse_ldpc_hdr_tlast_q : 1'b0;
+
+      assign egse_tc_tready          = ul_ldpc_mode_en ? egse_ldpc_tc_tready   : egse_bch_tc_tready;
+      assign egse_cltu_tvalid        = ul_ldpc_mode_en ? egse_ldpc_cltu_tvalid : egse_bch_cltu_tvalid;
+      assign egse_cltu_tdata         = ul_ldpc_mode_en ? egse_ldpc_cltu_tdata  : egse_bch_cltu_tdata;
+      assign egse_cltu_tlast         = ul_ldpc_mode_en ? egse_ldpc_cltu_tlast  : egse_bch_cltu_tlast;
 
       always_ff @(posedge clk_sys or negedge rst_sys_n) begin
         if (!rst_sys_n) begin
           egse_ldpc_state_q      <= EGSE_LDPC_IDLE;
-          egse_ldpc_idx_q        <= 3'd0;
-          egse_ldpc_par64_q      <= 64'd0;
+          egse_ldpc_512_q        <= 1'b0;
+          egse_ldpc_idx_q        <= 5'd0;
           egse_ldpc_lfsr_q       <= 8'hFF;
           egse_ldpc_done_pend_q  <= 1'b0;
           egse_ldpc_first_b_q    <= 8'h00;
           egse_ldpc_first_last_q <= 1'b0;
           egse_ldpc_first_pend_q <= 1'b0;
-          egse_ldpc_cltu_tvalid  <= 1'b0;
-          egse_ldpc_cltu_tdata   <= 8'h00;
-          egse_ldpc_cltu_tlast   <= 1'b0;
+          egse_ldpc_hdr_tvalid_q <= 1'b0;
+          egse_ldpc_hdr_tdata_q  <= 8'h00;
+          egse_ldpc_hdr_tlast_q  <= 1'b0;
         end else begin
-          if (egse_cltu_tready) begin
-            egse_ldpc_cltu_tvalid <= 1'b0;
-            egse_ldpc_cltu_tlast  <= 1'b0;
+          if (egse_ldpc_hdr_tvalid_q && egse_cltu_tready) begin
+            egse_ldpc_hdr_tvalid_q <= 1'b0;
+            egse_ldpc_hdr_tlast_q  <= 1'b0;
           end
 
           unique case (egse_ldpc_state_q)
             EGSE_LDPC_IDLE: begin
               if (egse_tc_tvalid && ul_ldpc_mode_en && egse_cltu_tready) begin
+                egse_ldpc_512_q        <= (ul_fec_override_en == 2'd2);
                 egse_ldpc_first_b_q    <= egse_tc_tdata;
                 egse_ldpc_first_last_q <= egse_tc_tlast;
                 egse_ldpc_first_pend_q <= 1'b1;
                 egse_ldpc_lfsr_q       <= 8'hFF;
-                egse_ldpc_par64_q      <= 64'd0;
                 egse_ldpc_done_pend_q  <= 1'b0;
-                egse_ldpc_idx_q        <= 3'd1;
-                egse_ldpc_cltu_tvalid  <= 1'b1;
-                egse_ldpc_cltu_tdata   <= UL_LDPC_START_SEQ_64B[63:56];
-                egse_ldpc_cltu_tlast   <= 1'b0;
+                egse_ldpc_idx_q        <= 5'd1;
+                egse_ldpc_hdr_tvalid_q <= 1'b1;
+                egse_ldpc_hdr_tdata_q  <= UL_LDPC_START_SEQ_64B[63:56];
+                egse_ldpc_hdr_tlast_q  <= 1'b0;
                 egse_ldpc_state_q      <= EGSE_LDPC_START;
               end
             end
 
             EGSE_LDPC_START: begin
-              if (egse_cltu_tready) begin
-                egse_ldpc_cltu_tvalid <= 1'b1;
-                egse_ldpc_cltu_tdata  <= UL_LDPC_START_SEQ_64B[(7 - egse_ldpc_idx_q)*8 +: 8];
-                egse_ldpc_cltu_tlast  <= 1'b0;
-                if (egse_ldpc_idx_q == 3'd7) begin
-                  egse_ldpc_idx_q   <= 3'd0;
-                  egse_ldpc_state_q <= EGSE_LDPC_COLLECT;
+              if (!egse_ldpc_hdr_tvalid_q || egse_cltu_tready) begin
+                egse_ldpc_hdr_tvalid_q <= 1'b1;
+                egse_ldpc_hdr_tdata_q  <= UL_LDPC_START_SEQ_64B[(7 - egse_ldpc_idx_q[2:0])*8 +: 8];
+                egse_ldpc_hdr_tlast_q  <= 1'b0;
+                if (egse_ldpc_idx_q[2:0] == 3'd7) begin
+                  egse_ldpc_idx_q   <= 5'd0;
+                  egse_ldpc_state_q <= EGSE_LDPC_FEED;
                 end else begin
-                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 3'd1;
+                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 5'd1;
                 end
               end
             end
 
-            EGSE_LDPC_COLLECT: begin
-              if (egse_cltu_tready && (egse_ldpc_first_pend_q || (egse_tc_tvalid && ul_ldpc_mode_en))) begin
-                logic [7:0]  in_b, cur_l, pn_b, scr_b;
-                logic        in_last, fb_b;
-                logic [63:0] nxt_p;
-                in_b    = egse_ldpc_first_pend_q ? egse_ldpc_first_b_q    : egse_tc_tdata;
-                in_last = egse_ldpc_first_pend_q ? egse_ldpc_first_last_q : egse_tc_tlast;
-                cur_l   = egse_ldpc_lfsr_q;
-                pn_b    = 8'h00;
-                for (int i = 0; i < 8; i++) begin
-                  pn_b = {pn_b[6:0], cur_l[0]};
-                  fb_b = ^(cur_l & 8'h5F);
-                  cur_l = {fb_b, cur_l[7:1]};
-                end
-                scr_b = in_b ^ pn_b;
-                nxt_p = egse_ldpc_par64_q;
-                for (int b = 0; b < 8; b++) begin
-                  if (scr_b[7 - b]) begin
-                    nxt_p = nxt_p ^ EGSE_LDPC128_W_ROW[{egse_ldpc_idx_q, 3'(b)}];
-                  end
-                end
+            EGSE_LDPC_FEED: begin
+              if (egse_ldpc_enc_in_valid && egse_ldpc_enc_in_ready) begin
+                logic in_last;
+                in_last                = egse_ldpc_first_pend_q ? egse_ldpc_first_last_q : egse_tc_tlast;
                 egse_ldpc_first_pend_q <= 1'b0;
-                egse_ldpc_lfsr_q       <= cur_l;
-                egse_ldpc_par64_q      <= nxt_p;
-                egse_ldpc_cltu_tvalid  <= 1'b1;
-                egse_ldpc_cltu_tdata   <= scr_b;
-                egse_ldpc_cltu_tlast   <= 1'b0;
-                if (egse_ldpc_idx_q == 3'd7) begin
-                  egse_ldpc_idx_q       <= 3'd0;
+                egse_ldpc_lfsr_q       <= egse_ldpc_nxt_lfsr;
+                if (egse_ldpc_idx_q == egse_ldpc_blk_lim) begin
+                  egse_ldpc_idx_q       <= 5'd0;
                   egse_ldpc_done_pend_q <= in_last;
-                  egse_ldpc_state_q     <= EGSE_LDPC_PAR;
+                  egse_ldpc_state_q     <= EGSE_LDPC_DRAIN;
                 end else begin
-                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 3'd1;
+                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 5'd1;
                   if (in_last) begin
                     egse_ldpc_done_pend_q <= 1'b1;
                     egse_ldpc_state_q     <= EGSE_LDPC_PAD;
@@ -2614,67 +2960,38 @@ module ccsds_sat_ttc_top
             end
 
             EGSE_LDPC_PAD: begin
-              if (egse_cltu_tready) begin
-                logic [7:0]  cur_l, pn_b, scr_b;
-                logic        fb_b;
-                logic [63:0] nxt_p;
-                cur_l = egse_ldpc_lfsr_q;
-                pn_b  = 8'h00;
-                for (int i = 0; i < 8; i++) begin
-                  pn_b = {pn_b[6:0], cur_l[0]};
-                  fb_b = ^(cur_l & 8'h5F);
-                  cur_l = {fb_b, cur_l[7:1]};
-                end
-                scr_b = 8'h55 ^ pn_b;
-                nxt_p = egse_ldpc_par64_q;
-                for (int b = 0; b < 8; b++) begin
-                  if (scr_b[7 - b]) begin
-                    nxt_p = nxt_p ^ EGSE_LDPC128_W_ROW[{egse_ldpc_idx_q, 3'(b)}];
-                  end
-                end
-                egse_ldpc_lfsr_q      <= cur_l;
-                egse_ldpc_par64_q     <= nxt_p;
-                egse_ldpc_cltu_tvalid <= 1'b1;
-                egse_ldpc_cltu_tdata  <= scr_b;
-                egse_ldpc_cltu_tlast  <= 1'b0;
-                if (egse_ldpc_idx_q == 3'd7) begin
-                  egse_ldpc_idx_q   <= 3'd0;
-                  egse_ldpc_state_q <= EGSE_LDPC_PAR;
+              if (egse_ldpc_enc_in_valid && egse_ldpc_enc_in_ready) begin
+                egse_ldpc_lfsr_q <= egse_ldpc_nxt_lfsr;
+                if (egse_ldpc_idx_q == egse_ldpc_blk_lim) begin
+                  egse_ldpc_idx_q   <= 5'd0;
+                  egse_ldpc_state_q <= EGSE_LDPC_DRAIN;
                 end else begin
-                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 3'd1;
+                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 5'd1;
                 end
               end
             end
 
-            EGSE_LDPC_PAR: begin
-              if (egse_cltu_tready) begin
-                egse_ldpc_cltu_tvalid <= 1'b1;
-                egse_ldpc_cltu_tdata  <= egse_ldpc_par64_q[(7 - egse_ldpc_idx_q)*8 +: 8];
-                egse_ldpc_cltu_tlast  <= 1'b0;
-                if (egse_ldpc_idx_q == 3'd7) begin
-                  egse_ldpc_idx_q   <= 3'd0;
-                  egse_ldpc_par64_q <= 64'd0;
-                  if (egse_ldpc_done_pend_q) begin
-                    egse_ldpc_state_q <= EGSE_LDPC_TAIL;
-                  end else begin
-                    egse_ldpc_state_q <= EGSE_LDPC_COLLECT;
-                  end
+            EGSE_LDPC_DRAIN: begin
+              if (egse_ldpc_enc_out_valid && egse_ldpc_enc_out_ready && egse_ldpc_enc_out_last) begin
+                egse_ldpc_idx_q <= 5'd0;
+                if (egse_ldpc_done_pend_q) begin
+                  egse_ldpc_state_q <= EGSE_LDPC_TAIL;
                 end else begin
-                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 3'd1;
+                  egse_ldpc_state_q <= EGSE_LDPC_FEED;
                 end
               end
             end
 
             EGSE_LDPC_TAIL: begin
-              if (egse_cltu_tready) begin
-                egse_ldpc_cltu_tvalid <= 1'b1;
-                egse_ldpc_cltu_tdata  <= CLTU_TAIL_SEQ_LDPC_55[(7 - egse_ldpc_idx_q)*8 +: 8];
-                egse_ldpc_cltu_tlast  <= (egse_ldpc_idx_q == 3'd7);
-                if (egse_ldpc_idx_q == 3'd7) begin
-                  egse_ldpc_idx_q   <= 3'd0;
+              if (!egse_ldpc_hdr_tvalid_q || egse_cltu_tready) begin
+                egse_ldpc_hdr_tvalid_q <= 1'b1;
+                egse_ldpc_hdr_tdata_q  <= CLTU_TAIL_SEQ_LDPC_55[(7 - egse_ldpc_idx_q[2:0])*8 +: 8];
+                egse_ldpc_hdr_tlast_q  <= (egse_ldpc_idx_q[2:0] == 3'd7);
+                if (egse_ldpc_idx_q[2:0] == 3'd7) begin
+                  egse_ldpc_idx_q   <= 5'd0;
                   egse_ldpc_state_q <= EGSE_LDPC_IDLE;
                 end else begin
-                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 3'd1;
+                  egse_ldpc_idx_q <= egse_ldpc_idx_q + 5'd1;
                 end
               end
             end
@@ -2945,41 +3262,61 @@ module ccsds_sat_ttc_top
       assign egse_vit_p1_valid_in = egse_vit_p1_valid_q;
 
       ccsds_conv_viterbi_codec u_egse_vit_p0 (
-        .clk                  (clk_sys),
-        .rst_n                (rst_sys_n),
-        .c2_invert_en         (dl_conv_c2_inv),
-        .line_code_mode       (LINE_NRZ_L),
-        .tx_bit_in            (1'b0),
-        .tx_bit_valid_in      (1'b0),
-        .tx_sym_c1_out        (vit_p0_tx1_u),
-        .tx_sym_c2_out        (vit_p0_tx2_u),
-        .tx_sym_valid_out     (vit_p0_txv_u),
-        .tx_line_coded_c1_out (vit_p0_lc1_u),
-        .tx_line_coded_c2_out (vit_p0_lc2_u),
-        .rx_sym_c1_llr_in     (egse_vit_c1_in),
-        .rx_sym_c2_llr_in     (egse_vit_c2_in),
-        .rx_sym_valid_in      (egse_vit_p0_valid_in),
-        .rx_dec_bit_out       (egse_vit_p0_bit),
-        .rx_dec_valid_out     (egse_vit_p0_valid)
+        .clk                      (clk_sys),
+        .rst_n                    (rst_sys_n),
+        .c2_invert_en             (dl_conv_c2_inv),
+        .line_code_mode           (LINE_NRZ_L),
+        .punct_rate_cfg           (csr_conv_punct_rate),
+        .tx_bit_in                (1'b0),
+        .tx_bit_valid_in          (1'b0),
+        .tx_punct_sync_reset_in   (1'b0),
+        .tx_sym_c1_out            (vit_p0_tx1_u),
+        .tx_sym_c2_out            (vit_p0_tx2_u),
+        .tx_sym_valid_out         (vit_p0_txv_u),
+        .tx_punct_c1_en_out       (),
+        .tx_punct_c2_en_out       (),
+        .tx_punct_sym_cnt_out     (),
+        .tx_line_coded_c1_out     (vit_p0_lc1_u),
+        .tx_line_coded_c2_out     (vit_p0_lc2_u),
+        .tx_biphil_c1_out         (),
+        .tx_biphil_c2_out         (),
+        .rx_sym_c1_llr_in         (egse_vit_c1_in),
+        .rx_sym_c2_llr_in         (egse_vit_c2_in),
+        .rx_sym_valid_in          (egse_vit_p0_valid_in),
+        .rx_ser_llr_in            (4'sd0),
+        .rx_ser_llr_valid_in      (1'b0),
+        .rx_depunct_sync_reset_in (1'b0),
+        .rx_dec_bit_out           (egse_vit_p0_bit),
+        .rx_dec_valid_out         (egse_vit_p0_valid)
       );
 
       ccsds_conv_viterbi_codec u_egse_vit_p1 (
-        .clk                  (clk_sys),
-        .rst_n                (rst_sys_n),
-        .c2_invert_en         (dl_conv_c2_inv),
-        .line_code_mode       (LINE_NRZ_L),
-        .tx_bit_in            (1'b0),
-        .tx_bit_valid_in      (1'b0),
-        .tx_sym_c1_out        (vit_p1_tx1_u),
-        .tx_sym_c2_out        (vit_p1_tx2_u),
-        .tx_sym_valid_out     (vit_p1_txv_u),
-        .tx_line_coded_c1_out (vit_p1_lc1_u),
-        .tx_line_coded_c2_out (vit_p1_lc2_u),
-        .rx_sym_c1_llr_in     (egse_vit_c1_in),
-        .rx_sym_c2_llr_in     (egse_vit_c2_in),
-        .rx_sym_valid_in      (egse_vit_p1_valid_in),
-        .rx_dec_bit_out       (egse_vit_p1_bit),
-        .rx_dec_valid_out     (egse_vit_p1_valid)
+        .clk                      (clk_sys),
+        .rst_n                    (rst_sys_n),
+        .c2_invert_en             (dl_conv_c2_inv),
+        .line_code_mode           (LINE_NRZ_L),
+        .punct_rate_cfg           (csr_conv_punct_rate),
+        .tx_bit_in                (1'b0),
+        .tx_bit_valid_in          (1'b0),
+        .tx_punct_sync_reset_in   (1'b0),
+        .tx_sym_c1_out            (vit_p1_tx1_u),
+        .tx_sym_c2_out            (vit_p1_tx2_u),
+        .tx_sym_valid_out         (vit_p1_txv_u),
+        .tx_punct_c1_en_out       (),
+        .tx_punct_c2_en_out       (),
+        .tx_punct_sym_cnt_out     (),
+        .tx_line_coded_c1_out     (vit_p1_lc1_u),
+        .tx_line_coded_c2_out     (vit_p1_lc2_u),
+        .tx_biphil_c1_out         (),
+        .tx_biphil_c2_out         (),
+        .rx_sym_c1_llr_in         (egse_vit_c1_in),
+        .rx_sym_c2_llr_in         (egse_vit_c2_in),
+        .rx_sym_valid_in          (egse_vit_p1_valid_in),
+        .rx_ser_llr_in            (4'sd0),
+        .rx_ser_llr_valid_in      (1'b0),
+        .rx_depunct_sync_reset_in (1'b0),
+        .rx_dec_bit_out           (egse_vit_p1_bit),
+        .rx_dec_valid_out         (egse_vit_p1_valid)
       );
 
       function automatic logic [5:0] popcnt32_asm(input logic [31:0] v);
@@ -3138,7 +3475,13 @@ module ccsds_sat_ttc_top
         end
       end
 
-      assign egse_dl_fifo_tready  = dl_conv_en ? 1'b1 : egse_rs_in_ready;
+      logic egse_dl_is_ar4ja;
+      logic egse_dl_is_turbo;
+      logic egse_llr_in_ready;
+      assign egse_dl_is_ar4ja    = (csr_fec_mode == 4'd1);
+      assign egse_dl_is_turbo    = (csr_fec_mode >= 4'd2) && (csr_fec_mode <= 4'd5);
+      assign egse_dl_fifo_tready = dl_conv_en ? 1'b1 :
+                                   ((egse_dl_is_ar4ja || egse_dl_is_turbo) ? egse_llr_in_ready : egse_rs_in_ready);
       assign egse_dl_win40        = {egse_dl_asm_sr_q, egse_dl_fifo_tdata};
       assign egse_dl_aligned_byte = egse_dl_win40[{3'd0, egse_dl_bit_off_q} +: 8];
       assign egse_dl_pol_byte     = unrot_dl_byte(egse_dl_aligned_byte, egse_dl_rot_mode_q);
@@ -3182,7 +3525,7 @@ module ccsds_sat_ttc_top
           egse_dl_bit_off_q  <= 3'd0;
           egse_dl_rem_cnt_q  <= 16'd0;
           egse_dl_tm_lfsr_q  <= LFSR_INIT_ALL_ONES;
-        end else if (egse_dl_fifo_tvalid && egse_rs_in_ready) begin
+        end else if (egse_dl_fifo_tvalid && ((egse_dl_is_ar4ja || egse_dl_is_turbo) ? egse_llr_in_ready : egse_rs_in_ready)) begin
           egse_dl_asm_sr_q <= egse_dl_win40[31:0];
           if (!egse_dl_sync_q) begin
             logic       hit_found;
@@ -3204,7 +3547,14 @@ module ccsds_sat_ttc_top
               egse_dl_sync_q     <= 1'b1;
               egse_dl_rot_mode_q <= hit_m;
               egse_dl_bit_off_q  <= hit_k;
-              egse_dl_rem_cnt_q  <= (16'd255 - {8'd0, csr_rs_q_fill}) * {12'd0, csr_rs_interleave};
+              unique case (csr_fec_mode)
+                4'd1:    egse_dl_rem_cnt_q <= 16'd256;
+                4'd2:    egse_dl_rem_cnt_q <= 16'd447;
+                4'd3:    egse_dl_rem_cnt_q <= 16'd671;
+                4'd4:    egse_dl_rem_cnt_q <= 16'd894;
+                4'd5:    egse_dl_rem_cnt_q <= 16'd1341;
+                default: egse_dl_rem_cnt_q <= (16'd255 - {8'd0, csr_rs_q_fill}) * {12'd0, csr_rs_interleave};
+              endcase
               egse_dl_tm_lfsr_q  <= LFSR_INIT_ALL_ONES;
             end
           end else begin
@@ -3226,17 +3576,112 @@ module ccsds_sat_ttc_top
         .rst_n                    (rst_sys_n),
         .interleave_depth_i_cfg   (csr_rs_interleave),
         .virtual_fill_q_cfg       (csr_rs_q_fill),
-        .s_axis_tvalid            (egse_rs_in_tvalid),
+        .s_axis_tvalid            ((!(egse_dl_is_ar4ja || egse_dl_is_turbo)) && egse_rs_in_tvalid),
         .s_axis_tready            (egse_rs_in_ready),
         .s_axis_tdata             (egse_rs_in_tdata),
         .s_axis_tlast             (egse_rs_in_tlast),
         .m_axis_tvalid            (egse_rs_dec_tvalid),
-        .m_axis_tready            (egse_rs_dec_tready),
+        .m_axis_tready            ((!(egse_dl_is_ar4ja || egse_dl_is_turbo)) && egse_rs_dec_tready),
         .m_axis_tdata             (egse_rs_dec_tdata),
         .m_axis_tlast             (egse_rs_dec_tlast),
         .rs_cw_done_pulse         (egse_rs_done),
         .rs_syndrome_clean_out    (egse_rs_clean),
         .rs_corrected_sym_cnt_out (egse_rs_corr_cnt)
+      );
+
+      // Phase 7 Ground EGSE Byte-to-4b-LLR Serializer + AR4JA LDPC(2048,1024) & 16-State Turbo Decoders
+      logic        egse_llr_busy_q;
+      logic [7:0]  egse_llr_byte_q;
+      logic [2:0]  egse_llr_bidx_q;
+      logic [13:0] egse_llr_rem_bits_q;
+      logic        egse_ar4ja_in_ready, egse_turbo_in_ready;
+      logic        egse_ar4ja_out_valid, egse_ar4ja_out_last;
+      logic [7:0]  egse_ar4ja_out_data;
+      logic        egse_ar4ja_done_u;
+      logic [5:0]  egse_ar4ja_iters_u;
+      logic        egse_turbo_out_valid, egse_turbo_out_last;
+      logic [7:0]  egse_turbo_out_data;
+      logic        egse_turbo_done_u;
+
+      logic signed [3:0] egse_llr_val;
+      logic              egse_llr_valid;
+      logic              egse_llr_last;
+      logic              egse_llr_dec_ready;
+
+      assign egse_llr_dec_ready = egse_dl_is_ar4ja ? egse_ar4ja_in_ready : egse_turbo_in_ready;
+      assign egse_llr_in_ready  = (!egse_llr_busy_q) && egse_llr_dec_ready;
+      assign egse_llr_valid     = egse_llr_busy_q;
+      assign egse_llr_val       = egse_llr_byte_q[7 - egse_llr_bidx_q] ? -4'sd7 : 4'sd7;
+      assign egse_llr_last      = egse_llr_busy_q && (egse_llr_rem_bits_q == 14'd1);
+
+      always_ff @(posedge clk_sys or negedge rst_sys_n) begin
+        if (!rst_sys_n) begin
+          egse_llr_busy_q     <= 1'b0;
+          egse_llr_byte_q     <= 8'd0;
+          egse_llr_bidx_q     <= 3'd0;
+          egse_llr_rem_bits_q <= 14'd0;
+        end else if (!(egse_dl_is_ar4ja || egse_dl_is_turbo)) begin
+          egse_llr_busy_q     <= 1'b0;
+          egse_llr_rem_bits_q <= 14'd0;
+        end else if (!egse_llr_busy_q) begin
+          if (egse_rs_in_tvalid && egse_llr_dec_ready) begin
+            egse_llr_busy_q <= 1'b1;
+            egse_llr_byte_q <= egse_rs_in_tdata;
+            egse_llr_bidx_q <= 3'd0;
+            if (egse_llr_rem_bits_q == 14'd0) begin
+              unique case (csr_fec_mode)
+                4'd1:    egse_llr_rem_bits_q <= 14'd2048;
+                4'd2:    egse_llr_rem_bits_q <= 14'd3576;
+                4'd3:    egse_llr_rem_bits_q <= 14'd5364;
+                4'd4:    egse_llr_rem_bits_q <= 14'd7152;
+                4'd5:    egse_llr_rem_bits_q <= 14'd10728;
+                default: egse_llr_rem_bits_q <= 14'd2048;
+              endcase
+            end
+          end
+        end else if (egse_llr_dec_ready) begin
+          if ((egse_llr_rem_bits_q == 14'd1) || (egse_llr_bidx_q == 3'd7)) begin
+            egse_llr_busy_q <= 1'b0;
+          end else begin
+            egse_llr_bidx_q <= egse_llr_bidx_q + 3'd1;
+          end
+          if (egse_llr_rem_bits_q > 14'd0) begin
+            egse_llr_rem_bits_q <= egse_llr_rem_bits_q - 14'd1;
+          end
+        end
+      end
+
+      ccsds_dl_ar4ja_ldpc_dec u_egse_ar4ja_dec (
+        .clk            (clk_sys),
+        .rst_n          (rst_sys_n),
+        .max_iter_cfg   (csr_dl_ldpc_max_iter),
+        .s_axis_llr     (egse_llr_val),
+        .s_axis_tvalid  (egse_dl_is_ar4ja && egse_llr_valid),
+        .s_axis_tready  (egse_ar4ja_in_ready),
+        .s_axis_tlast   (egse_llr_last),
+        .m_axis_tdata   (egse_ar4ja_out_data),
+        .m_axis_tvalid  (egse_ar4ja_out_valid),
+        .m_axis_tready  (egse_dl_is_ar4ja && egse_rs_dec_tready),
+        .m_axis_tlast   (egse_ar4ja_out_last),
+        .dec_done_pulse (egse_ar4ja_done_u),
+        .dec_fail       (egse_ar4ja_dec_fail_sys),
+        .dec_iters_used (egse_ar4ja_iters_u)
+      );
+
+      ccsds_dl_turbo_dec u_egse_turbo_dec (
+        .clk            (clk_sys),
+        .rst_n          (rst_sys_n),
+        .rate_cfg       (2'(csr_fec_mode - 4'd2)),
+        .max_iter_cfg   (4'd6),
+        .s_llr_tdata    (egse_llr_val),
+        .s_llr_tvalid   (egse_dl_is_turbo && egse_llr_valid),
+        .s_llr_tready   (egse_turbo_in_ready),
+        .s_llr_tlast    (egse_llr_last),
+        .m_axis_tdata   (egse_turbo_out_data),
+        .m_axis_tvalid  (egse_turbo_out_valid),
+        .m_axis_tready  (egse_dl_is_turbo && egse_rs_dec_tready),
+        .m_axis_tlast   (egse_turbo_out_last),
+        .dec_done_pulse (egse_turbo_done_u)
       );
 
       logic [15:0] egse_proto_extra_hdr;
@@ -3259,10 +3704,13 @@ module ccsds_sat_ttc_top
         .ocf_en_cfg               (csr_ocf_en),
         .fecf_en_cfg              (csr_fecf_en),
         .tfdf_byte_len_cfg        ({5'd0, csr_tfdf_len} + egse_sdls_ovh_bytes + egse_proto_extra_hdr),
-        .s_axis_tvalid            (egse_rs_dec_tvalid),
+        .s_axis_tvalid            (egse_dl_is_ar4ja ? egse_ar4ja_out_valid :
+                                   egse_dl_is_turbo ? egse_turbo_out_valid : egse_rs_dec_tvalid),
         .s_axis_tready            (egse_rs_dec_tready),
-        .s_axis_tdata             (egse_rs_dec_tdata),
-        .s_axis_tlast             (egse_rs_dec_tlast),
+        .s_axis_tdata             (egse_dl_is_ar4ja ? egse_ar4ja_out_data  :
+                                   egse_dl_is_turbo ? egse_turbo_out_data  : egse_rs_dec_tdata),
+        .s_axis_tlast             (egse_dl_is_ar4ja ? egse_ar4ja_out_last  :
+                                   egse_dl_is_turbo ? egse_turbo_out_last  : egse_rs_dec_tlast),
         .m_axis_tfdf_tvalid       (egse_tfdf_tvalid),
         .m_axis_tfdf_tready       (egse_dl_commit_in_tready),
         .m_axis_tfdf_tdata        (egse_tfdf_tdata),
@@ -3359,6 +3807,9 @@ module ccsds_sat_ttc_top
       assign egse_dl_crc_err         = 1'b0;
       assign egse_debug_word_sys     = 32'd0;
       assign egse_rs_corr_cnt_sys    = 16'd0;
+      assign egse_ar4ja_dec_fail_sys = 1'b0;
+      assign egse_fop1_state_sys     = 2'd0;
+      assign egse_fop1_sent_q_cnt_sys = 8'd0;
     end
   endgenerate
 

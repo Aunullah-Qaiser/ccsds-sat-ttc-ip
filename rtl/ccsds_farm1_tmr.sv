@@ -18,7 +18,8 @@
 module ccsds_farm1_tmr
   import ccsds_pkg::*;
 #(
-  parameter int unsigned NUM_VC = DEFAULT_NUM_VC
+  parameter int unsigned NUM_VC          = DEFAULT_NUM_VC,
+  parameter int unsigned CMD_LOSS_CYCLES = 256
 ) (
   input  logic               clk,
   input  logic               rst_n,
@@ -48,7 +49,8 @@ module ccsds_farm1_tmr
   output logic               farm_reject_pulse,
   output ccsds_clcw_t        clcw_scheduled_out,
   output logic               clcw_valid_pulse,
-  output logic               tmr_seu_corrected_pulse
+  output logic               tmr_seu_corrected_pulse,
+  output logic               cmd_loss_recovery_out
 );
 
   (* syn_preserve = 1, dont_touch = "true" *) logic [7:0] v_r_tmr        [0:2][0:NUM_VC-1];
@@ -58,6 +60,11 @@ module ccsds_farm1_tmr
 
   logic [$clog2(NUM_VC)-1:0] scrub_vc_q;
   logic [$clog2(NUM_VC)-1:0] rr_vc_q;
+  logic [31:0]               cmd_loss_cnt_q;
+  logic                      cmd_loss_expired;
+
+  assign cmd_loss_expired      = (cmd_loss_cnt_q >= CMD_LOSS_CYCLES);
+  assign cmd_loss_recovery_out = sdls_en && cmd_loss_expired;
 
   function automatic logic [7:0] vote8(input logic [7:0] a, input logic [7:0] b, input logic [7:0] c);
     return (a & b) | (b & c) | (a & c);
@@ -120,6 +127,7 @@ module ccsds_farm1_tmr
       end
       scrub_vc_q              <= '0;
       rr_vc_q                 <= '0;
+      cmd_loss_cnt_q          <= 32'd0;
       farm_accept_pulse       <= 1'b0;
       farm_reject_pulse       <= 1'b0;
       clcw_scheduled_out      <= '0;
@@ -130,6 +138,13 @@ module ccsds_farm1_tmr
       farm_reject_pulse       <= 1'b0;
       clcw_valid_pulse        <= 1'b0;
       tmr_seu_corrected_pulse <= 1'b0;
+
+      // Auth-independent Command-Loss Watchdog: resets ONLY on valid authenticated frame
+      if (frame_done_pulse && frame_crc_ok && (!sdls_en || sdls_auth_ok)) begin
+        cmd_loss_cnt_q <= 32'd0;
+      end else if (cmd_loss_cnt_q < CMD_LOSS_CYCLES) begin
+        cmd_loss_cnt_q <= cmd_loss_cnt_q + 32'd1;
+      end
 
       // 1. Background TMR Scrubbing across VCs (Audit R2-7)
       if (tmr_seu_inject_en) begin
@@ -182,7 +197,8 @@ module ccsds_farm1_tmr
 
         auth_allowed = !sdls_en ||
                        ((is_ad || is_bd) && sdls_auth_ok) ||
-                       (is_bc && (!bc_require_sdls || sdls_auth_ok));
+                       (is_bc && (!bc_require_sdls || sdls_auth_ok ||
+                                  (cmd_loss_expired && (bc_cmd_len == 3'd1) && (bc_cmd_byte0 == COP1_CMD_UNLOCK))));
 
         if (!vc_valid) begin
           // Out-of-bounds VCID >= NUM_VC: reject without mutating TMR state (Fix P1-5)

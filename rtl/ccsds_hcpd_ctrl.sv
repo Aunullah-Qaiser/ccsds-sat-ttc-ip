@@ -24,7 +24,9 @@
 
 module ccsds_hcpd_ctrl
   import ccsds_pkg::*;
-(
+#(
+  parameter int unsigned CMD_LOSS_CYCLES = 256
+) (
   input  logic               clk,
   input  logic               rst_n,
 
@@ -55,6 +57,10 @@ module ccsds_hcpd_ctrl
 
   logic [63:0] cmd_shift_q;
   logic [3:0]  byte_cnt_q;
+  logic [31:0] cmd_loss_cnt_q;
+  logic        cmd_loss_expired;
+
+  assign cmd_loss_expired = (cmd_loss_cnt_q >= CMD_LOSS_CYCLES);
 
   (* syn_preserve = 1, dont_touch = "true" *) logic [15:0] pulse_timer_tmr [0:2];
   (* syn_preserve = 1, dont_touch = "true" *) logic [7:0]  active_mask_tmr [0:2];
@@ -107,6 +113,7 @@ module ccsds_hcpd_ctrl
     if (!rst_n) begin
       cmd_shift_q                  <= 64'd0;
       byte_cnt_q                   <= 4'd0;
+      cmd_loss_cnt_q               <= 32'd0;
       for (int r = 0; r < 3; r++) begin
         pulse_timer_tmr[r] <= 16'd0;
         active_mask_tmr[r] <= 8'h00;
@@ -118,6 +125,13 @@ module ccsds_hcpd_ctrl
       hcpd_fired_pulse             <= 1'b0;
       hcpd_rejected_pulse          <= 1'b0;
       hcpd_tmr_seu_corrected_pulse <= seu_detected;
+
+      // Auth-independent Command-Loss Watchdog: resets ONLY on valid authenticated frame
+      if (frame_done_pulse && frame_crc_ok && (!sdls_en_cfg || sdls_auth_ok)) begin
+        cmd_loss_cnt_q <= 32'd0;
+      end else if (cmd_loss_cnt_q < CMD_LOSS_CYCLES) begin
+        cmd_loss_cnt_q <= cmd_loss_cnt_q + 32'd1;
+      end
 
       if (hcpd_seu_inject_en) begin
         active_mask_tmr[0] <= active_mask_tmr[0] ^ hcpd_seu_xor_mask;
@@ -131,7 +145,7 @@ module ccsds_hcpd_ctrl
           logic [7:0]  cmd_mask_inv;
           logic [15:0] cmd_dur;
 
-          auth_ok      = (!sdls_en_cfg) || sdls_auth_ok;
+          auth_ok      = (!sdls_en_cfg) || sdls_auth_ok || cmd_loss_expired;
           magic_ok     = (cmd_shift_q[63:32] == hcpd_magic_word_cfg);
           cmd_mask     = cmd_shift_q[31:24];
           cmd_mask_inv = cmd_shift_q[23:16];

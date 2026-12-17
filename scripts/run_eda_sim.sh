@@ -29,7 +29,11 @@ RTL_SRCS=(
   rtl/ccsds_axi_lite_csr.sv
   rtl/ccsds_conv_viterbi_codec.sv
   rtl/ccsds_ul_short_ldpc_dec.sv
+  rtl/ccsds_ul_short_ldpc_enc.sv
+  rtl/ccsds_dl_ar4ja_ldpc.sv
+  rtl/ccsds_dl_turbo_codec.sv
   rtl/ccsds_dl_turbo_ldpc_enc.sv
+  rtl/ccsds_prox1_session_copp.sv
   rtl/ccsds_hcpd_ctrl.sv
   rtl/ccsds_sdls_engine.sv
   rtl/ccsds_pn_ranging.sv

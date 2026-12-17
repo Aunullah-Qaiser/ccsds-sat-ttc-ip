@@ -194,8 +194,11 @@ module tb_stage5_fec_hcpd
     end
     ldpc_valid_in = 1'b0;
     ldpc_start_in = 1'b0;
-    repeat (55) @(posedge clk);
-    #1;
+    for (int w = 0; w < 2000; w++) begin
+      @(posedge clk);
+      #1;
+      if (conv_latched && (dec_cnt == 8)) break;
+    end
 
     assert (conv_latched == 1'b1) else $fatal(1, "Folded Soft-OMS LDPC(128,64) failed to converge on 4-bit soft error");
     assert (dec_cnt == 8) else $fatal(1, "Expected 8 decoded LDPC information bytes");

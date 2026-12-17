@@ -205,12 +205,15 @@ module ad9361_lvds_if_bridge #(
   reg [4:0]  spi_bit_idx_q;
   reg [23:0] spi_shreg_tx_q;
   reg [7:0]  spi_rd_data_q;
+  (* ASYNC_REG = "TRUE" *) reg spi_miso_meta_q, spi_miso_sync_q;
   reg [15:0] spi_last_cmd_q;
 
   reg        awready_q, wready_q, bvalid_q, arready_q, rvalid_q;
   reg [7:0]  awaddr_lat_q;
   reg        aw_pend_q, w_pend_q;
   reg [31:0] wdata_lat_q;
+  reg [5:0]  araddr_lat_q;
+  reg        ar_pend_q;
   reg [31:0] rdata_q;
 
   assign s_axi_awready = awready_q;
@@ -293,6 +296,8 @@ module ad9361_lvds_if_bridge #(
       spi_bit_idx_q    <= 5'd0;
       spi_shreg_tx_q   <= 24'd0;
       spi_rd_data_q    <= 8'd0;
+      spi_miso_meta_q  <= 1'b0;
+      spi_miso_sync_q  <= 1'b0;
       spi_last_cmd_q   <= 16'd0;
       awready_q        <= 1'b0;
       wready_q         <= 1'b0;
@@ -303,12 +308,18 @@ module ad9361_lvds_if_bridge #(
       aw_pend_q        <= 1'b0;
       w_pend_q         <= 1'b0;
       wdata_lat_q      <= 32'd0;
+      araddr_lat_q     <= 6'd0;
+      ar_pend_q        <= 1'b0;
       rdata_q          <= 32'd0;
     end else begin
       fifo_clr_pulse_q <= 1'b0;
       awready_q        <= 1'b0;
       wready_q         <= 1'b0;
       arready_q        <= 1'b0;
+
+      // 2-FF ASYNC_REG synchronizer for asynchronous external spi_miso input (clears CDC-1)
+      spi_miso_meta_q <= spi_miso;
+      spi_miso_sync_q <= spi_miso_meta_q;
 
       // -----------------------------------------------------------------------
       // Hardware 24-Bit AD9361 SPI Master State Machine (CPOL=0, CPHA=1)
@@ -329,7 +340,7 @@ module ad9361_lvds_if_bridge #(
             spi_clk_q      <= 1'b0;
             spi_shreg_tx_q <= {spi_shreg_tx_q[22:0], 1'b0};
             if (spi_bit_idx_q <= 5'd8) begin
-              spi_rd_data_q <= {spi_rd_data_q[6:0], spi_miso};
+              spi_rd_data_q <= {spi_rd_data_q[6:0], spi_miso_sync_q};
             end
             spi_bit_idx_q <= spi_bit_idx_q - 5'd1;
           end
@@ -395,12 +406,18 @@ module ad9361_lvds_if_bridge #(
       end
 
       // -----------------------------------------------------------------------
-      // AXI4-Lite Read Channel
+      // AXI4-Lite Read Channel (1-cycle registered ARADDR stage for 100 MHz closure)
       // -----------------------------------------------------------------------
-      if (s_axi_arvalid && !rvalid_q) begin
-        arready_q <= 1'b1;
+      if (s_axi_arvalid && !ar_pend_q && !rvalid_q) begin
+        arready_q    <= 1'b1;
+        araddr_lat_q <= s_axi_araddr[7:2];
+        ar_pend_q    <= 1'b1;
+      end
+
+      if (ar_pend_q) begin
+        ar_pend_q <= 1'b0;
         rvalid_q  <= 1'b1;
-        case (s_axi_araddr[7:2])
+        case (araddr_lat_q)
           6'h00: rdata_q <= BRIDGE_ID_CONST;                                           // 0x00: BRIDGE_ID_VER
           6'h01: rdata_q <= bridge_ctrl_q;                                             // 0x04: BRIDGE_CTRL
           6'h02: rdata_q <= bridge_status_word;                                        // 0x08: BRIDGE_STATUS
@@ -1368,8 +1385,6 @@ module ad9361_lvds_if_bridge #(
     .fade_active_out           ()
   );
 
-  (* ASYNC_REG = "TRUE" *) reg [11:0] hil_dopp_sys_meta_q = 12'd0, hil_dopp_sys_sync_q = 12'd0;
-  (* ASYNC_REG = "TRUE" *) reg [8:0]  hil_fade_sys_meta_q = 9'd256, hil_fade_sys_sync_q = 9'd256;
   (* ASYNC_REG = "TRUE" *) reg        hil_fact_sys_meta_q = 1'b0,   hil_fact_sys_sync_q = 1'b0;
   // Active-Burst Pre-AWGN Signal Power Accumulators (for calibrated +/-0.2 dB Eb/N0)
   // Device-agnostic 2-stage pipeline: Stage 1 registers FIFO/mux outputs before squaring;
@@ -1443,29 +1458,95 @@ module ad9361_lvds_if_bridge #(
     else            hil_ul_fade_active_adc_q <= hil_ul_fade_active_adc;
   end
 
-  (* ASYNC_REG = "TRUE" *) reg [31:0] hil_cnt_sys_meta_q     = 32'd0, hil_cnt_sys_sync_q     = 32'd0;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] hil_ul_psum_sys_meta_q = 32'd0, hil_ul_psum_sys_sync_q = 32'd0;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] hil_ul_pcnt_sys_meta_q = 32'd0, hil_ul_pcnt_sys_sync_q = 32'd0;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] hil_dl_psum_sys_meta_q = 32'd0, hil_dl_psum_sys_sync_q = 32'd0;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] hil_dl_pcnt_sys_meta_q = 32'd0, hil_dl_pcnt_sys_sync_q = 32'd0;
-  always @(posedge clk_sys) begin
-    hil_dopp_sys_meta_q    <= hil_ul_inst_doppler_adc;  hil_dopp_sys_sync_q    <= hil_dopp_sys_meta_q;
-    hil_fade_sys_meta_q    <= hil_ul_inst_fade_q8_adc;  hil_fade_sys_sync_q    <= hil_fade_sys_meta_q;
-    hil_fact_sys_meta_q    <= hil_ul_fade_active_adc_q; hil_fact_sys_sync_q    <= hil_fact_sys_meta_q;
-    hil_cnt_sys_meta_q     <= hil_ul_iq_cnt_adc;        hil_cnt_sys_sync_q     <= hil_cnt_sys_meta_q;
-    hil_ul_psum_sys_meta_q <= hil_ul_pwr_sum_q;         hil_ul_psum_sys_sync_q <= hil_ul_psum_sys_meta_q;
-    hil_ul_pcnt_sys_meta_q <= hil_ul_pwr_cnt_q;         hil_ul_pcnt_sys_sync_q <= hil_ul_pcnt_sys_meta_q;
-    hil_dl_psum_sys_meta_q <= hil_dl_pwr_sum_q;         hil_dl_psum_sys_sync_q <= hil_dl_psum_sys_meta_q;
-    hil_dl_pcnt_sys_meta_q <= hil_dl_pwr_cnt_q;         hil_dl_pcnt_sys_sync_q <= hil_dl_pcnt_sys_meta_q;
+  // Closed-loop 4-phase toggle-handshake atomic snapshot for HIL multi-bit telemetry (clk_adc_iq -> clk_sys)
+  // Prevents multi-bit tearing on 32-bit power sums/counts and ensures sum/count mutual coherence.
+  reg        hil_stat_tog_adc_q      = 1'b0;
+  reg [11:0] hil_dopp_hold_adc_q     = 12'd0;
+  reg [8:0]  hil_fade_hold_adc_q     = 9'd256;
+  reg [31:0] hil_cnt_hold_adc_q      = 32'd0;
+  reg [31:0] hil_ul_psum_hold_adc_q  = 32'd0;
+  reg [31:0] hil_ul_pcnt_hold_adc_q  = 32'd0;
+  reg [31:0] hil_dl_psum_hold_adc_q  = 32'd0;
+  reg [31:0] hil_dl_pcnt_hold_adc_q  = 32'd0;
+  (* ASYNC_REG = "TRUE" *) reg hil_stat_ack_adc_meta_q = 1'b0, hil_stat_ack_adc_sync_q = 1'b0;
+
+  (* ASYNC_REG = "TRUE" *) reg hil_stat_tog_sys_meta_q = 1'b0, hil_stat_tog_sys_sync_q = 1'b0;
+  reg        hil_stat_ack_sys_q      = 1'b0;
+  reg [11:0] hil_dopp_snap_sys_q     = 12'd0;
+  reg [8:0]  hil_fade_snap_sys_q     = 9'd256;
+  reg [31:0] hil_cnt_snap_sys_q      = 32'd0;
+  reg [31:0] hil_ul_psum_snap_sys_q  = 32'd0;
+  reg [31:0] hil_ul_pcnt_snap_sys_q  = 32'd0;
+  reg [31:0] hil_dl_psum_snap_sys_q  = 32'd0;
+  reg [31:0] hil_dl_pcnt_snap_sys_q  = 32'd0;
+
+  always @(posedge clk_adc_iq or posedge rst_adc) begin
+    if (rst_adc) begin
+      hil_stat_ack_adc_meta_q <= 1'b0;
+      hil_stat_ack_adc_sync_q <= 1'b0;
+      hil_stat_tog_adc_q      <= 1'b0;
+      hil_dopp_hold_adc_q     <= 12'd0;
+      hil_fade_hold_adc_q     <= 9'd256;
+      hil_cnt_hold_adc_q      <= 32'd0;
+      hil_ul_psum_hold_adc_q  <= 32'd0;
+      hil_ul_pcnt_hold_adc_q  <= 32'd0;
+      hil_dl_psum_hold_adc_q  <= 32'd0;
+      hil_dl_pcnt_hold_adc_q  <= 32'd0;
+    end else begin
+      hil_stat_ack_adc_meta_q <= hil_stat_ack_sys_q;
+      hil_stat_ack_adc_sync_q <= hil_stat_ack_adc_meta_q;
+      if (hil_stat_tog_adc_q == hil_stat_ack_adc_sync_q) begin
+        hil_dopp_hold_adc_q    <= hil_ul_inst_doppler_adc;
+        hil_fade_hold_adc_q    <= hil_ul_inst_fade_q8_adc;
+        hil_cnt_hold_adc_q     <= hil_ul_iq_cnt_adc;
+        hil_ul_psum_hold_adc_q <= hil_ul_pwr_sum_q;
+        hil_ul_pcnt_hold_adc_q <= hil_ul_pwr_cnt_q;
+        hil_dl_psum_hold_adc_q <= hil_dl_pwr_sum_q;
+        hil_dl_pcnt_hold_adc_q <= hil_dl_pwr_cnt_q;
+        hil_stat_tog_adc_q     <= ~hil_stat_tog_adc_q;
+      end
+    end
   end
-  assign hil_ul_inst_doppler_sys = hil_dopp_sys_sync_q;
-  assign hil_ul_inst_fade_q8_sys = hil_fade_sys_sync_q;
+
+  always @(posedge clk_sys or negedge rst_n) begin
+    if (!rst_n) begin
+      hil_fact_sys_meta_q     <= 1'b0;
+      hil_fact_sys_sync_q     <= 1'b0;
+      hil_stat_tog_sys_meta_q <= 1'b0;
+      hil_stat_tog_sys_sync_q <= 1'b0;
+      hil_stat_ack_sys_q      <= 1'b0;
+      hil_dopp_snap_sys_q     <= 12'd0;
+      hil_fade_snap_sys_q     <= 9'd256;
+      hil_cnt_snap_sys_q      <= 32'd0;
+      hil_ul_psum_snap_sys_q  <= 32'd0;
+      hil_ul_pcnt_snap_sys_q  <= 32'd0;
+      hil_dl_psum_snap_sys_q  <= 32'd0;
+      hil_dl_pcnt_snap_sys_q  <= 32'd0;
+    end else begin
+      hil_fact_sys_meta_q     <= hil_ul_fade_active_adc_q;
+      hil_fact_sys_sync_q     <= hil_fact_sys_meta_q;
+      hil_stat_tog_sys_meta_q <= hil_stat_tog_adc_q;
+      hil_stat_tog_sys_sync_q <= hil_stat_tog_sys_meta_q;
+      if (hil_stat_tog_sys_sync_q != hil_stat_ack_sys_q) begin
+        hil_dopp_snap_sys_q    <= hil_dopp_hold_adc_q;
+        hil_fade_snap_sys_q    <= hil_fade_hold_adc_q;
+        hil_cnt_snap_sys_q     <= hil_cnt_hold_adc_q;
+        hil_ul_psum_snap_sys_q <= hil_ul_psum_hold_adc_q;
+        hil_ul_pcnt_snap_sys_q <= hil_ul_pcnt_hold_adc_q;
+        hil_dl_psum_snap_sys_q <= hil_dl_psum_hold_adc_q;
+        hil_dl_pcnt_snap_sys_q <= hil_dl_pcnt_hold_adc_q;
+        hil_stat_ack_sys_q     <= hil_stat_tog_sys_sync_q;
+      end
+    end
+  end
+  assign hil_ul_inst_doppler_sys = hil_dopp_snap_sys_q;
+  assign hil_ul_inst_fade_q8_sys = hil_fade_snap_sys_q;
   assign hil_ul_fade_active_sys  = hil_fact_sys_sync_q;
-  assign hil_ul_iq_cnt_sys       = hil_cnt_sys_sync_q;
-  assign hil_ul_pwr_sum_sys      = hil_ul_psum_sys_sync_q;
-  assign hil_ul_pwr_cnt_sys      = hil_ul_pcnt_sys_sync_q;
-  assign hil_dl_pwr_sum_sys      = hil_dl_psum_sys_sync_q;
-  assign hil_dl_pwr_cnt_sys      = hil_dl_pcnt_sys_sync_q;
+  assign hil_ul_iq_cnt_sys       = hil_cnt_snap_sys_q;
+  assign hil_ul_pwr_sum_sys      = hil_ul_psum_snap_sys_q;
+  assign hil_ul_pwr_cnt_sys      = hil_ul_pcnt_snap_sys_q;
+  assign hil_dl_pwr_sum_sys      = hil_dl_psum_snap_sys_q;
+  assign hil_dl_pwr_cnt_sys      = hil_dl_pcnt_snap_sys_q;
 
   wire hil_byp_flush_act = hil_en_adc && hil_rf_bypass_adc && hil_bypass_flush_adc;
   reg  [IQ_BUS_WIDTH-1:0] flight_rx_i_out_q   = {IQ_BUS_WIDTH{1'b0}};
@@ -1494,42 +1575,104 @@ module ad9361_lvds_if_bridge #(
 
   // ===========================================================================
   // 8. Status & Diagnostic Counter Synchronization into clk_sys
+  //    Single-bit flags use 2-FF ASYNC_REG; multi-bit counters/IQ/noise use a
+  //    closed-loop 4-phase toggle-handshake atomic snapshot (zero bit-tearing).
   // ===========================================================================
   (* ASYNC_REG = "TRUE" *) reg        lock_meta_q, lock_sync_q;
   (* ASYNC_REG = "TRUE" *) reg        hshf_meta_q, hshf_sync_q;
   (* ASYNC_REG = "TRUE" *) reg [3:0]  empty_meta_q, empty_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [15:0] ferr_meta_q, ferr_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] ul_tx_c_meta_q, ul_tx_c_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] ul_rx_c_meta_q, ul_rx_c_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] dl_tx_c_meta_q, dl_tx_c_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [31:0] dl_rx_c_meta_q, dl_rx_c_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [23:0] ch1_iq_meta_q, ch1_iq_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [23:0] ch2_iq_meta_q, ch2_iq_sync_q;
+
+  (* ASYNC_REG = "TRUE" *) reg        l_stat_ack_l_meta_q, l_stat_ack_l_sync_q;
+  reg        l_stat_tog_l_q;
+  reg [15:0] ferr_hold_l_q;
+  reg [31:0] ul_tx_c_hold_l_q;
+  reg [31:0] ul_rx_c_hold_l_q;
+  reg [31:0] dl_tx_c_hold_l_q;
+  reg [31:0] dl_rx_c_hold_l_q;
+  reg [23:0] ch1_iq_hold_l_q;
+  reg [23:0] ch2_iq_hold_l_q;
+  reg [11:0] ch1_noise_hold_l_q;
+  reg [11:0] ch2_noise_hold_l_q;
+
+  (* ASYNC_REG = "TRUE" *) reg        l_stat_tog_sys_meta_q, l_stat_tog_sys_sync_q;
+  reg        l_stat_ack_sys_q;
+  reg [15:0] ferr_snap_sys_q;
+  reg [31:0] ul_tx_c_snap_sys_q;
+  reg [31:0] ul_rx_c_snap_sys_q;
+  reg [31:0] dl_tx_c_snap_sys_q;
+  reg [31:0] dl_rx_c_snap_sys_q;
+  reg [23:0] ch1_iq_snap_sys_q;
+  reg [23:0] ch2_iq_snap_sys_q;
+  reg [11:0] ch1_noise_snap_sys_q;
+  reg [11:0] ch2_noise_snap_sys_q;
+
+  always @(posedge l_clk or posedge rst_l) begin
+    if (rst_l) begin
+      l_stat_ack_l_meta_q <= 1'b0;
+      l_stat_ack_l_sync_q <= 1'b0;
+      l_stat_tog_l_q      <= 1'b0;
+      ferr_hold_l_q       <= 16'd0;
+      ul_tx_c_hold_l_q    <= 32'd0;
+      ul_rx_c_hold_l_q    <= 32'd0;
+      dl_tx_c_hold_l_q    <= 32'd0;
+      dl_rx_c_hold_l_q    <= 32'd0;
+      ch1_iq_hold_l_q     <= 24'd0;
+      ch2_iq_hold_l_q     <= 24'd0;
+      ch1_noise_hold_l_q  <= 12'd0;
+      ch2_noise_hold_l_q  <= 12'd0;
+    end else begin
+      l_stat_ack_l_meta_q <= l_stat_ack_sys_q;
+      l_stat_ack_l_sync_q <= l_stat_ack_l_meta_q;
+      if (l_stat_tog_l_q == l_stat_ack_l_sync_q) begin
+        ferr_hold_l_q      <= rx_frame_err_cnt_l_q;
+        ul_tx_c_hold_l_q   <= ul_tx_cnt_l_q;
+        ul_rx_c_hold_l_q   <= ul_rx_cnt_l_q;
+        dl_tx_c_hold_l_q   <= dl_tx_cnt_l_q;
+        dl_rx_c_hold_l_q   <= dl_rx_cnt_l_q;
+        ch1_iq_hold_l_q    <= last_rx_ch1_iq_l_q;
+        ch2_iq_hold_l_q    <= last_rx_ch2_iq_l_q;
+        ch1_noise_hold_l_q <= ch1_noise_avg_l;
+        ch2_noise_hold_l_q <= ch2_noise_avg_l;
+        l_stat_tog_l_q     <= ~l_stat_tog_l_q;
+      end
+    end
+  end
 
   always @(posedge clk_sys or negedge rst_n) begin
     if (!rst_n) begin
-      lock_meta_q    <= 1'b0;  lock_sync_q    <= 1'b0;
-      hshf_meta_q    <= 1'b0;  hshf_sync_q    <= 1'b0;
-      empty_meta_q   <= 4'hF;  empty_sync_q   <= 4'hF;
-      ferr_meta_q    <= 16'd0; ferr_sync_q    <= 16'd0;
-      ul_tx_c_meta_q <= 32'd0; ul_tx_c_sync_q <= 32'd0;
-      ul_rx_c_meta_q <= 32'd0; ul_rx_c_sync_q <= 32'd0;
-      dl_tx_c_meta_q <= 32'd0; dl_tx_c_sync_q <= 32'd0;
-      dl_rx_c_meta_q <= 32'd0; dl_rx_c_sync_q <= 32'd0;
-      ch1_iq_meta_q  <= 24'd0; ch1_iq_sync_q  <= 24'd0;
-      ch2_iq_meta_q  <= 24'd0; ch2_iq_sync_q  <= 24'd0;
+      lock_meta_q           <= 1'b0;  lock_sync_q           <= 1'b0;
+      hshf_meta_q           <= 1'b0;  hshf_sync_q           <= 1'b0;
+      empty_meta_q          <= 4'hF;  empty_sync_q          <= 4'hF;
+      l_stat_tog_sys_meta_q <= 1'b0;  l_stat_tog_sys_sync_q <= 1'b0;
+      l_stat_ack_sys_q      <= 1'b0;
+      ferr_snap_sys_q       <= 16'd0;
+      ul_tx_c_snap_sys_q    <= 32'd0;
+      ul_rx_c_snap_sys_q    <= 32'd0;
+      dl_tx_c_snap_sys_q    <= 32'd0;
+      dl_rx_c_snap_sys_q    <= 32'd0;
+      ch1_iq_snap_sys_q     <= 24'd0;
+      ch2_iq_snap_sys_q     <= 24'd0;
+      ch1_noise_snap_sys_q  <= 12'd0;
+      ch2_noise_snap_sys_q  <= 12'd0;
     end else begin
-      lock_meta_q    <= rx_frame_lock_l_q;    lock_sync_q    <= lock_meta_q;
-      hshf_meta_q    <= use_half_shift_l_q;   hshf_sync_q    <= hshf_meta_q;
-      empty_meta_q   <= {dl_rx_fifo_empty_adc, dl_tx_fifo_empty_l, ul_rx_fifo_empty_adc, ul_tx_fifo_empty_l};
-      empty_sync_q   <= empty_meta_q;
-      ferr_meta_q    <= rx_frame_err_cnt_l_q; ferr_sync_q    <= ferr_meta_q;
-      ul_tx_c_meta_q <= ul_tx_cnt_l_q;        ul_tx_c_sync_q <= ul_tx_c_meta_q;
-      ul_rx_c_meta_q <= ul_rx_cnt_l_q;        ul_rx_c_sync_q <= ul_rx_c_meta_q;
-      dl_tx_c_meta_q <= dl_tx_cnt_l_q;        dl_tx_c_sync_q <= dl_tx_c_meta_q;
-      dl_rx_c_meta_q <= dl_rx_cnt_l_q;        dl_rx_c_sync_q <= dl_rx_c_meta_q;
-      ch1_iq_meta_q  <= last_rx_ch1_iq_l_q;   ch1_iq_sync_q  <= ch1_iq_meta_q;
-      ch2_iq_meta_q  <= last_rx_ch2_iq_l_q;   ch2_iq_sync_q  <= ch2_iq_meta_q;
+      lock_meta_q           <= rx_frame_lock_l_q;    lock_sync_q           <= lock_meta_q;
+      hshf_meta_q           <= use_half_shift_l_q;   hshf_sync_q           <= hshf_meta_q;
+      empty_meta_q          <= {dl_rx_fifo_empty_adc, dl_tx_fifo_empty_l, ul_rx_fifo_empty_adc, ul_tx_fifo_empty_l};
+      empty_sync_q          <= empty_meta_q;
+      l_stat_tog_sys_meta_q <= l_stat_tog_l_q;
+      l_stat_tog_sys_sync_q <= l_stat_tog_sys_meta_q;
+      if (l_stat_tog_sys_sync_q != l_stat_ack_sys_q) begin
+        ferr_snap_sys_q      <= ferr_hold_l_q;
+        ul_tx_c_snap_sys_q   <= ul_tx_c_hold_l_q;
+        ul_rx_c_snap_sys_q   <= ul_rx_c_hold_l_q;
+        dl_tx_c_snap_sys_q   <= dl_tx_c_hold_l_q;
+        dl_rx_c_snap_sys_q   <= dl_rx_c_hold_l_q;
+        ch1_iq_snap_sys_q    <= ch1_iq_hold_l_q;
+        ch2_iq_snap_sys_q    <= ch2_iq_hold_l_q;
+        ch1_noise_snap_sys_q <= ch1_noise_hold_l_q;
+        ch2_noise_snap_sys_q <= ch2_noise_hold_l_q;
+        l_stat_ack_sys_q     <= l_stat_tog_sys_sync_q;
+      end
     end
   end
 
@@ -1539,23 +1682,15 @@ module ad9361_lvds_if_bridge #(
   assign ul_rx_empty_sys      = empty_sync_q[1];
   assign dl_tx_empty_sys      = empty_sync_q[2];
   assign dl_rx_empty_sys      = empty_sync_q[3];
-  assign rx_frame_err_cnt_sys = ferr_sync_q;
-  assign ul_tx_cnt_sys        = ul_tx_c_sync_q;
-  assign ul_rx_cnt_sys        = ul_rx_c_sync_q;
-  assign dl_tx_cnt_sys        = dl_tx_c_sync_q;
-  assign dl_rx_cnt_sys        = dl_rx_c_sync_q;
-  assign last_rx_ch1_iq_sys   = ch1_iq_sync_q;
-  assign last_rx_ch2_iq_sys   = ch2_iq_sync_q;
-  (* ASYNC_REG = "TRUE" *) reg [11:0] ch1_noise_meta_q = 12'd0, ch1_noise_sync_q = 12'd0;
-  (* ASYNC_REG = "TRUE" *) reg [11:0] ch2_noise_meta_q = 12'd0, ch2_noise_sync_q = 12'd0;
-  always @(posedge clk_sys) begin
-    ch1_noise_meta_q <= ch1_noise_avg_l;
-    ch1_noise_sync_q <= ch1_noise_meta_q;
-    ch2_noise_meta_q <= ch2_noise_avg_l;
-    ch2_noise_sync_q <= ch2_noise_meta_q;
-  end
-  assign ch1_noise_avg_sys = ch1_noise_sync_q;
-  assign ch2_noise_avg_sys = ch2_noise_sync_q;
+  assign rx_frame_err_cnt_sys = ferr_snap_sys_q;
+  assign ul_tx_cnt_sys        = ul_tx_c_snap_sys_q;
+  assign ul_rx_cnt_sys        = ul_rx_c_snap_sys_q;
+  assign dl_tx_cnt_sys        = dl_tx_c_snap_sys_q;
+  assign dl_rx_cnt_sys        = dl_rx_c_snap_sys_q;
+  assign last_rx_ch1_iq_sys   = ch1_iq_snap_sys_q;
+  assign last_rx_ch2_iq_sys   = ch2_iq_snap_sys_q;
+  assign ch1_noise_avg_sys    = ch1_noise_snap_sys_q;
+  assign ch2_noise_avg_sys    = ch2_noise_snap_sys_q;
 
 endmodule
 

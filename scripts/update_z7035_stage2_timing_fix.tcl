@@ -28,12 +28,26 @@ if {[llength $bd_file] == 0} {
 }
 open_bd_design $bd_file
 
-puts "2. Ensuring PL HIL channel model is in sources_1 & refreshing RTL module references..."
-if {[llength [get_files -quiet "*ccsds_space_flight_channel_model.sv"]] == 0} {
-    set hil_sv [file normalize "./rtl/ccsds_space_flight_channel_model.sv"]
-    add_files -norecurse -fileset sources_1 $hil_sv
-    set_property file_type SystemVerilog [get_files $hil_sv]
-    puts "   -> Added $hil_sv to sources_1"
+puts "2. Ensuring all Phase 1-8 & PL HIL RTL sources are in sources_1 & refreshing module references..."
+set added_new_rtl 0
+foreach req_rtl {
+    rtl/ccsds_space_flight_channel_model.sv
+    rtl/ccsds_ul_short_ldpc_enc.sv
+    rtl/ccsds_dl_ar4ja_ldpc.sv
+    rtl/ccsds_dl_turbo_codec.sv
+    rtl/ccsds_prox1_session_copp.sv
+} {
+    set base_name [file tail $req_rtl]
+    if {[llength [get_files -quiet "*${base_name}"]] == 0} {
+        set norm_sv [file normalize "./${req_rtl}"]
+        if {![file exists $norm_sv]} {
+            error "ERROR: Required RTL file not found: $norm_sv"
+        }
+        add_files -norecurse -fileset sources_1 $norm_sv
+        set_property file_type SystemVerilog [get_files $norm_sv]
+        puts "   -> Added $norm_sv to sources_1"
+        set added_new_rtl 1
+    }
 }
 update_compile_order -fileset sources_1
 
@@ -49,7 +63,7 @@ foreach cell $ref_cells {
     }
     set is_locked [get_property IS_LOCKED $ip_obj]
     puts "   -> Module ref $comp_name (IS_LOCKED=$is_locked)"
-    if {$is_locked} {
+    if {$is_locked || $added_new_rtl} {
         update_module_reference $comp_name
     }
 }
