@@ -94,32 +94,7 @@ module ccsds_tc_uslp_deframer
   ccsds_uslp_tfdf_hdr_t  cur_uslp_tfdf_q;
   logic [2:0]            cur_proto_q;
 
-  function automatic logic [15:0] step_crc16(input logic [15:0] crc_in, input logic [7:0] b);
-    logic [15:0] c;
-    c = crc_in ^ {b, 8'h00};
-    for (int i = 0; i < 8; i++) begin
-      if (c[15]) begin
-        c = (c << 1) ^ POLY_CRC16_CCITT;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
-
-  function automatic logic [31:0] step_crc32(input logic [31:0] crc_in, input logic [7:0] b);
-    logic [31:0] c;
-    c = crc_in ^ {b, 24'h00_0000};
-    for (int i = 0; i < 8; i++) begin
-      if (c[31]) begin
-        c = (c << 1) ^ POLY_CRC32_PROX1;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
-
+  // Uses canonical step_crc16 / step_crc32 from ccsds_pkg
   assign s_axis_tready         = (!m_axis_tvalid) || m_axis_tready;
   assign parsed_tc_hdr         = cur_tc_hdr_q;
   assign parsed_tc_seg_hdr     = cur_tc_seg_hdr_q;

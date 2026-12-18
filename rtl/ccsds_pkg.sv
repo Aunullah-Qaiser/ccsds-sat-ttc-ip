@@ -362,6 +362,35 @@ package ccsds_pkg;
   endfunction
 
 
+
+  // Canonical CCSDS CRC-16-CCITT (0x1021) byte step (shared across all framers/deframers)
+  function automatic logic [15:0] step_crc16(
+    input logic [15:0] crc_in,
+    input logic [7:0]  data_byte
+  );
+    logic [15:0] c;
+    c = crc_in ^ {data_byte, 8'h00};
+    for (int b = 0; b < 8; b++) begin
+      if (c[15]) c = (c << 1) ^ POLY_CRC16_CCITT;
+      else       c = (c << 1);
+    end
+    return c;
+  endfunction
+
+  // Canonical CCSDS Prox-1 CRC-32 (0x00A00805) byte step (shared across all framers/deframers)
+  function automatic logic [31:0] step_crc32(
+    input logic [31:0] crc_in,
+    input logic [7:0]  data_byte
+  );
+    logic [31:0] c;
+    c = crc_in ^ {data_byte, 24'h00_0000};
+    for (int b = 0; b < 8; b++) begin
+      if (c[31]) c = (c << 1) ^ POLY_CRC32_PROX1;
+      else       c = (c << 1);
+    end
+    return c;
+  endfunction
+
   // Emergency Hardware Command Pulse Decoder (HCPD) Constants (CCSDS 231.0-B-4)
   localparam logic [5:0]  EMERGENCY_VCID        = 6'd63;
   localparam logic [63:0] MAGIC_OBC_HARD_RESET  = 64'hC0DE_CAFE_DEAD_BEEF;

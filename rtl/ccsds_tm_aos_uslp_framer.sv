@@ -76,32 +76,7 @@ module ccsds_tm_aos_uslp_framer
   logic          use_crc32_q;
   logic          use_ocf_q;
 
-  function automatic logic [15:0] step_crc16(input logic [15:0] crc_in, input logic [7:0] b);
-    logic [15:0] c;
-    c = crc_in ^ {b, 8'h00};
-    for (int i = 0; i < 8; i++) begin
-      if (c[15]) begin
-        c = (c << 1) ^ POLY_CRC16_CCITT;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
-
-  function automatic logic [31:0] step_crc32(input logic [31:0] crc_in, input logic [7:0] b);
-    logic [31:0] c;
-    c = crc_in ^ {b, 24'h00_0000};
-    for (int i = 0; i < 8; i++) begin
-      if (c[31]) begin
-        c = (c << 1) ^ POLY_CRC32_PROX1;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
-
+  // Uses canonical step_crc16 / step_crc32 from ccsds_pkg
   function automatic logic [3:0] mul_gf16(input logic [3:0] a, input logic [3:0] b);
     logic [3:0] p;
     logic [3:0] cur;

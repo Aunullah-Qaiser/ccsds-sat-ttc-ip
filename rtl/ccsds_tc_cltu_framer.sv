@@ -42,30 +42,7 @@ module ccsds_tc_cltu_framer
   output logic              m_axis_tlast
 );
 
-  function automatic logic [15:0] step_crc16(input logic [15:0] crc_in, input logic [7:0] d);
-    logic [15:0] c;
-    begin
-      c = crc_in ^ {d, 8'h00};
-      for (int i = 0; i < 8; i++) begin
-        if (c[15]) c = (c << 1) ^ 16'h1021;
-        else       c = (c << 1);
-      end
-      return c;
-    end
-  endfunction
-
-  function automatic logic [31:0] step_crc32(input logic [31:0] crc_in, input logic [7:0] d);
-    logic [31:0] c;
-    begin
-      c = crc_in ^ {d, 24'h00_0000};
-      for (int i = 0; i < 8; i++) begin
-        if (c[31]) c = (c << 1) ^ POLY_CRC32_PROX1;
-        else       c = (c << 1);
-      end
-      return c;
-    end
-  endfunction
-
+  // Uses canonical step_crc16 / step_crc32 from ccsds_pkg
   typedef enum logic [2:0] {
     TC_FRM_IDLE    = 3'd0,
     TC_FRM_HDR     = 3'd1,

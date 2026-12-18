@@ -1203,7 +1203,7 @@ module ccsds_sat_ttc_top
     .clk                 (clk_tc_safe),
     .rst_n               (rst_tc_n),
     .sync_mode           (ul_ldpc_mode_tc_en ? 2'd1 : 2'd0),
-    .hamming_thresh      (3'd2),
+    .hamming_thresh      (ul_ldpc_mode_tc_en ? 3'd3 : 3'd1),
     .tail_or_abort_pulse (ul_burst_flush_tc || (ul_ldpc_mode_tc_en ? (ldpc_tail_pulse | ldpc_abort_pulse) : bch_cltu_ended_pulse)),
     .sym_llr_in          (s_axis_ul_sym_tvalid ? s_axis_ul_sym_tdata[3:0] : phy_tc_sym_llr),
     .sym_valid_in        (s_axis_ul_sym_tvalid ? 1'b1 : phy_tc_sym_valid),

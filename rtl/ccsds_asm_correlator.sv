@@ -106,7 +106,12 @@ module ccsds_asm_correlator
       logic [6:0]  dist_m;
       logic [2:0]  eff_thresh;
       diff_m     = 64'd0;
-      eff_thresh = ((sync_mode == 2'd0) && (m != 0) && (m != 2)) ? 3'd0 : hamming_thresh;
+      if (sync_mode == 2'd0) begin
+        // CCSDS 231.0-B-4 16-bit CLTU start sequence (0xEB90): cap at <=1 bit error on 0/180 deg
+        eff_thresh = ((m != 0) && (m != 2)) ? 3'd0 : ((hamming_thresh > 3'd1) ? 3'd1 : hamming_thresh);
+      end else begin
+        eff_thresh = hamming_thresh;
+      end
       if ((sync_mode == 2'd0) && ((m == 0) || (m == 2)) &&
           ((next_shift[14:0] == 15'h6BB0) || (next_shift[14:0] == 15'h144F))) begin
         eff_thresh = 3'd0;
