@@ -254,7 +254,7 @@ static void resync_vs_via_dl(const ad9361_rf_dev_t *rf_dev,
 {
     uint32_t saved_hil = rf_dev->bridge_base[AD9361_BRIDGE_REG_HIL_CTRL >> 2U];
     rf_dev->bridge_base[AD9361_BRIDGE_REG_HIL_CTRL >> 2U] = 0x00000000UL;
-    ad9361_rf_hal_set_tx_atten_qdb(rf_dev, 120U);
+    ad9361_rf_hal_set_tx_atten_qdb(rf_dev, 40U);
     ad9361_rf_hal_set_rx_mgc_gain(rf_dev, saved_rx_idx);
     ad9361_rf_hal_set_phase_and_framing(rf_dev, dl_quad, 0xCCU, 0x00U, rf_dev->single_cable_ch_swap);
     for (uint8_t r = 0U; r < 3U; ++r) {
@@ -402,12 +402,35 @@ int main(void)
     ccsds_ttc_hal_reg_write(&flight_dev, CCSDS_REG_RX_FREQ_INIT_CFG,   0x00000000UL);
 
     uint8_t  lin_rx = 0x24U;
-    uint16_t sq     = ad9361_rf_hal_find_quiet_squelch(&rf_dev, 280U);
-    ad9361_rf_hal_set_tx_atten_qdb(&rf_dev, 4U);
+    ad9361_rf_hal_set_tx_atten_qdb(&rf_dev, 40U);
     ad9361_rf_hal_set_rx_mgc_gain(&rf_dev, lin_rx);
+    uint16_t sq     = ad9361_rf_hal_find_quiet_squelch(&rf_dev, 60U);
     rf_dev.active_squelch_lsb = sq;
     mbx->squelch_lsb = sq;
     uint32_t bpsk_gpio = (1UL << 2U) | (2UL << 13U);
+
+    /* Auto-detect single-cable mode (J2 TX1A -> J1 RX1A) with pn_ranging_en=1 so V(R) stays 0 */
+    {
+        const uint32_t calib_gpio = (1UL << 2U) | (1UL << 6U) | (1UL << 7U) | (1UL << 13U);
+        const uint32_t probe_w[4] = {0x55555555UL, 0x55555555UL, 0x55555555UL, 0x55555555UL};
+        mmio_wr32(GPIO_STRAPS_BASE_ADDR, calib_gpio);
+        ad9361_rf_hal_spi_write(&rf_dev, 0x010U, 0xCCU);
+        ad9361_rf_hal_spi_write(&rf_dev, 0x011U, 0x00U);
+        rf_dev.bridge_base[AD9361_BRIDGE_REG_CTRL >> 2U] =
+            ad9361_rf_hal_make_bridge_ctrl(sq, false, true);
+        ad9361_rf_hal_delay_us(&rf_dev, 5000U);
+        for (int i = 0; i < 4; ++i) {
+            mmio_wr32(EGSE_PKT_FIFO_BASE_ADDR   + 0x10UL, probe_w[i]);
+            mmio_wr32(FLIGHT_PKT_FIFO_BASE_ADDR + 0x10UL, probe_w[i]);
+        }
+        mmio_wr32(EGSE_PKT_FIFO_BASE_ADDR   + 0x14UL, 16UL);
+        mmio_wr32(FLIGHT_PKT_FIFO_BASE_ADDR + 0x14UL, 16UL);
+        ad9361_rf_hal_delay_us(&rf_dev, 25000U);
+        uint32_t ch1_rx = rf_dev.bridge_base[AD9361_BRIDGE_REG_CH1_RX_CNT >> 2U];
+        uint32_t ch2_rx = rf_dev.bridge_base[AD9361_BRIDGE_REG_CH2_RX_CNT >> 2U];
+        rf_dev.single_cable_ch_swap = (ch2_rx < 50UL && ch1_rx > 0UL);
+        mmio_wr32(GPIO_STRAPS_BASE_ADDR, bpsk_gpio);
+    }
 
     /* Find working DL and UL BPSK quadrants */
     uint8_t best_dl_q = 0U, best_ul_q = 0U;
@@ -418,7 +441,7 @@ int main(void)
     for (uint8_t q = 0U; q < 4U; ++q) {
         ad9361_rf_hal_set_phase_and_framing(&rf_dev, q, 0xCCU, 0x00U, false);
         bool ok = send_ul_frame(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, NULL);
-        resync_vs_via_dl(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, best_dl_q, 120U, lin_rx);
+        resync_vs_via_dl(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, best_dl_q, 40U, lin_rx);
         if (ok) { best_ul_q = q; break; }
     }
     ad9361_rf_hal_set_phase_and_framing(&rf_dev, best_ul_q, 0xCCU, 0x00U, false);
@@ -454,7 +477,7 @@ int main(void)
                         }
                     }
                     ad9361_set_tx_lo_offset_hz(&rf_dev, 0);
-                    resync_vs_via_dl(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, best_dl_q, 120U, lin_rx);
+                    resync_vs_via_dl(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, best_dl_q, 40U, lin_rx);
                     ad9361_rf_hal_set_phase_and_framing(&rf_dev, best_ul_q, 0xCCU, 0x00U, false);
                     ad9361_set_tx_lo_offset_hz(&rf_dev, cfo_ab_list[i]);
                 }
@@ -582,6 +605,8 @@ int main(void)
     /* D2: Clean Lock -> Loss-of-Signal (LOS) De-Assert */
     mbx->progress = 2UL;
     flush_mbx();
+    resync_vs_via_dl(&rf_dev, &egse_dev, &flight_dev, sq, bpsk_gpio, best_dl_q, 40U, lin_rx);
+    ad9361_rf_hal_set_phase_and_framing(&rf_dev, best_ul_q, 0xCCU, 0x00U, false);
     bool clean_ok = send_ul_frame_hil(&rf_dev, &egse_dev, &flight_dev, bpsk_gpio, 0x00000100UL, 0x00000003UL, NULL);
     uint32_t clcw_on = ccsds_ttc_hal_reg_read(&flight_dev, CCSDS_REG_LATEST_CLCW_MON);
     mbx->lock_mon_on = ccsds_ttc_hal_reg_read(&flight_dev, CCSDS_REG_RS_EDAC_MON);
