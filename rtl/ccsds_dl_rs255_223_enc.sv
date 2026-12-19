@@ -50,7 +50,7 @@ module ccsds_dl_rs255_223_enc
 
   rs_state_e   state_q;
   logic [1:0]  asm_idx_q;
-  logic [2:0]  branch_idx_q;
+  (* max_fanout = 32 *) logic [2:0]  branch_idx_q;
   logic [4:0]  par_stage_q;
   logic [7:0]  parity_q [0:7][0:31];
   logic [7:0]  tm_lfsr_q;

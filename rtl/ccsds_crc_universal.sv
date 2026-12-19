@@ -46,37 +46,7 @@ module ccsds_crc_universal
   logic [15:0] crc16_q, crc16_next;
   logic [31:0] crc32_q, crc32_next;
 
-  function automatic logic [15:0] step_crc16_byte(
-    input logic [15:0] crc_in,
-    input logic [7:0]  data_byte
-  );
-    logic [15:0] c;
-    c = crc_in ^ {data_byte, 8'h00};
-    for (int b = 0; b < 8; b++) begin
-      if (c[15]) begin
-        c = (c << 1) ^ POLY_CRC16_CCITT;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
-
-  function automatic logic [31:0] step_crc32_byte(
-    input logic [31:0] crc_in,
-    input logic [7:0]  data_byte
-  );
-    logic [31:0] c;
-    c = crc_in ^ {data_byte, 24'h00_0000};
-    for (int b = 0; b < 8; b++) begin
-      if (c[31]) begin
-        c = (c << 1) ^ POLY_CRC32_PROX1;
-      end else begin
-        c = (c << 1);
-      end
-    end
-    return c;
-  endfunction
+  // Uses canonical step_crc16 / step_crc32 from ccsds_pkg
 
   always_comb begin
     crc16_next = crc16_q;
@@ -85,8 +55,8 @@ module ccsds_crc_universal
     if (s_axis_tvalid && s_axis_tready) begin
       for (int i = NUM_BYTES - 1; i >= 0; i--) begin
         if (s_axis_tkeep[i]) begin
-          crc16_next = step_crc16_byte(crc16_next, s_axis_tdata[i*8 +: 8]);
-          crc32_next = step_crc32_byte(crc32_next, s_axis_tdata[i*8 +: 8]);
+          crc16_next = step_crc16(crc16_next, s_axis_tdata[i*8 +: 8]);
+          crc32_next = step_crc32(crc32_next, s_axis_tdata[i*8 +: 8]);
         end
       end
     end

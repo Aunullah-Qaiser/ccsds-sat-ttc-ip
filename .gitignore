@@ -1,11 +1,15 @@
 # ==============================================================================
-# Xilinx / AMD Vivado & xsim Artifacts
+# Xilinx / AMD Vivado, Vitis & xsim Artifacts
 # ==============================================================================
 xsim.dir/
 vivado_sta_work/
+vivado_z7035_stage2/
+vitis/
+vitis_z7035_stage2b/
 .Xil/
 *.jou
 *.log
+nlviewcommon.logfile
 *.pb
 *.wdb
 *.str
@@ -38,3 +42,10 @@ __pycache__/
 update_to_v*.py
 *.patch
 *.diff
+
+# Stale local patch logs, benchmark backups, and simulator VCD dumps
+v2_*.txt
+apply_v2_*.py
+*.vcd
+build/
+reports/*.bak_*.json

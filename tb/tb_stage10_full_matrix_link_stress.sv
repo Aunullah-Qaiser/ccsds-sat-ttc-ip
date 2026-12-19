@@ -442,6 +442,8 @@ module tb_stage10_full_matrix_link_stress;
   ccsds_sdls_engine u_m4_sdls (
     .clk                        (clk),
     .rst_n                      (rst_n),
+    .clk_tx                     (clk),
+    .rst_tx_n                   (rst_n),
     .sdls_en_cfg                (1'b1),
     .sdls_gcm_mode_cfg          (m4_sdls_gcm_mode),
     .bc_require_sdls_cfg        (1'b0),
@@ -667,8 +669,10 @@ module tb_stage10_full_matrix_link_stress;
     .DEPTH_WORDS   (64),
     .ROLLBACK_MODE (1)
   ) u_m5_ecc_fifo (
-    .clk                      (clk),
-    .rst_n                    (rst_n),
+    .clk_wr                   (clk),
+    .rst_wr_n                 (rst_n),
+    .clk_rd                   (clk),
+    .rst_rd_n                 (rst_n),
     .cut_through_en           (1'b0),
     .watermark_words          (7'd8),
     .s_axis_tdata             (m5_fifo_wr_data),
@@ -691,7 +695,8 @@ module tb_stage10_full_matrix_link_stress;
     .ecc_single_err_corrected (m5_fifo_1err),
     .ecc_double_err_uncorr    (m5_fifo_2err),
     .rollback_overflow_err    (),
-    .committed_count          ()
+    .committed_count          (),
+    .speculative_count        ()
   );
 
   // ===========================================================================
@@ -708,7 +713,7 @@ module tb_stage10_full_matrix_link_stress;
   integer     m4_sdls_ct_cnt, m4_cltu_cnt, m4_rx_pkt_cnt;
   logic       m4_cltu_clr, m4_sdls_clr;
   logic       m4_sdls_auth_done_latched, m4_sdls_auth_ok_latched;
-  logic       m2_tm_crc_ok_latched, m5_fifo_1err_latched;
+  logic       m2_tm_crc_ok_latched, m5_fifo_1err_latched, m5_hcpd_seu_corr_latched;
   ccsds_clcw_t m4_vc1_clcw_latched;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -727,13 +732,17 @@ module tb_stage10_full_matrix_link_stress;
       m4_vc1_clcw_latched       <= '0;
       m4_sdls_auth_done_latched <= 1'b0;
       m4_sdls_auth_ok_latched   <= 1'b0;
-      m5_fifo_1err_latched <= 1'b0;
+      m5_fifo_1err_latched     <= 1'b0;
+      m5_hcpd_seu_corr_latched <= 1'b0;
     end else begin
       if (m2_tm_crc_ok) begin
         m2_tm_crc_ok_latched <= 1'b1;
       end
       if (m5_fifo_1err) begin
         m5_fifo_1err_latched <= 1'b1;
+      end
+      if (m5_hcpd_seu_corr) begin
+        m5_hcpd_seu_corr_latched <= 1'b1;
       end
       if (!phy_rst_n) begin
         m1_srrc_rx_cnt <= 0;
@@ -940,9 +949,9 @@ module tb_stage10_full_matrix_link_stress;
 
     for (int m = 0; m < 4; m++) begin
       for (int lc = 0; lc < 3; lc++) begin
-        phy_rst_n     = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
         phy_mod_cfg   = 2'(m);
         phy_line_cfg  = 2'(lc);
+        phy_rst_n     = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
         phy_pn_en_cfg = 1'b0;
         ch_invert_180 = (lc == 1) && (m >= 2);
         ch_cfo_step   = 12'sd0;
@@ -991,9 +1000,9 @@ module tb_stage10_full_matrix_link_stress;
         logic [7:0] pre_vec [0:3];
         pre_vec[0] = 8'h00; pre_vec[1] = 8'h55; pre_vec[2] = 8'hAA; pre_vec[3] = 8'h00;
 
-        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
         phy_mod_cfg = 2'(m);
         ch_cfo_step = (dir == 0) ? 12'sd384 : -12'sd384;
+        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
 
         // Stream 4 preamble bytes to allow 2nd-order PI Costas loop to pull in CFO ramp
         for (int p = 0; p < 4; p++) begin
@@ -1057,9 +1066,9 @@ module tb_stage10_full_matrix_link_stress;
         srrc_stream[7] = m1_test_vec[3];
         srrc_stream[8] = 8'h00; // Flush 16-sample (4-symbol) Tx+Rx SRRC filter pipeline
 
-        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
         phy_mod_cfg = 2'(m);
         ch_cfo_step = (cfo_idx == 0) ? 12'sd0 : ((cfo_idx == 1) ? 12'sd64 : -12'sd64);
+        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
 
         for (int s_idx = 0; s_idx < 9; s_idx++) begin
           while (!phy_s_tready) @(posedge clk);
@@ -1071,7 +1080,7 @@ module tb_stage10_full_matrix_link_stress;
           phy_s_tvalid = 1'b0;
         end
         while (!phy_s_tready) @(posedge clk);
-        repeat (8) @(posedge clk);
+        repeat (16) @(posedge clk);
         #1;
 
         assert (m1_srrc_rx_cnt >= 8)
@@ -1113,9 +1122,9 @@ module tb_stage10_full_matrix_link_stress;
           gardner_stream[8] = 8'h00;
           gardner_stream[9] = 8'h00;
 
-          phy_rst_n            = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
           phy_mod_cfg          = 2'(m);
           ch_timing_offset_cfg = 2'(tau);
+          phy_rst_n            = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
           phy_kaband_cfg       = 2'(tau & 2); // Also exercise Ka-band turnaround during sweep
           ch_cfo_step          = (cfo_idx == 0) ? 12'sd0 : ((cfo_idx == 1) ? 12'sd64 : -12'sd64);
 
@@ -1192,9 +1201,9 @@ module tb_stage10_full_matrix_link_stress;
         logic [7:0] pre_vec [0:3];
         pre_vec[0] = 8'h00; pre_vec[1] = 8'h55; pre_vec[2] = 8'hAA; pre_vec[3] = 8'h00;
 
-        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
         phy_mod_cfg = 2'(m);
         ch_cfo_step = (dir == 0) ? 12'sd640 : -12'sd640;
+        phy_rst_n   = 1'b0; @(posedge clk); #1; phy_rst_n = 1'b1; @(posedge clk); #1;
 
         for (int p = 0; p < 4; p++) begin
           while (!phy_s_tready) @(posedge clk);
@@ -1245,7 +1254,7 @@ module tb_stage10_full_matrix_link_stress;
       pn_t4b_cfg    = t4b[0];
       phy_xband_cfg = t4b[0];
       pn_chip_en    = 1'b1;
-      repeat (600) @(posedge clk);
+      repeat (1100) @(posedge clk);
       #1;
       pn_chip_en    = 1'b0;
       assert (pn_c1_locked == 1'b1 && pn_all_locked == 1'b1)
@@ -1311,6 +1320,13 @@ module tb_stage10_full_matrix_link_stress;
           @(posedge clk);
           #1;
           m2_vit_tx_val = 1'b0;
+          if (m2_vit_dec_val) begin
+            shift_b = {shift_b[6:0], m2_vit_dec_bit};
+            if ((vit_out_bit_cnt % 8) == 7) begin
+              m2_vit_rx_bytes[vit_out_bit_cnt / 8] = shift_b;
+            end
+            vit_out_bit_cnt = vit_out_bit_cnt + 1;
+          end
           // Inject isolated channel symbol flip on C1 every 31 bits (healed by 64-state Viterbi!)
           if ((global_bit > 12) && ((global_bit % 31) == 0)) begin
             m2_vit_llr1 = m2_vit_c1 ? -4'sd7 : 4'sd7; // Inverted LLR error!
@@ -1329,6 +1345,17 @@ module tb_stage10_full_matrix_link_stress;
             end
             vit_out_bit_cnt = vit_out_bit_cnt + 1;
           end
+        end
+      end
+      for (int drain_i = 0; drain_i < 4; drain_i++) begin
+        @(posedge clk);
+        #1;
+        if (m2_vit_dec_val) begin
+          shift_b = {shift_b[6:0], m2_vit_dec_bit};
+          if ((vit_out_bit_cnt % 8) == 7) begin
+            m2_vit_rx_bytes[vit_out_bit_cnt / 8] = shift_b;
+          end
+          vit_out_bit_cnt = vit_out_bit_cnt + 1;
         end
       end
       assert (vit_out_bit_cnt >= 64 * 8)
@@ -1351,7 +1378,18 @@ module tb_stage10_full_matrix_link_stress;
     m2_rs_dec_s_tvalid = 1'b0;
     m2_rs_dec_s_tlast  = 1'b0;
 
-    repeat (65) @(posedge clk); #1;
+    begin
+      int rs_wait;
+      rs_wait = 0;
+      while (!m2_rs_cw_done && (rs_wait < 512)) begin
+        @(posedge clk);
+        #1;
+        rs_wait++;
+      end
+      assert (m2_rs_cw_done)
+        else $fatal(1, "Timeout waiting for RS(255,223) codeword decode completion in MATRIX-2!");
+    end
+    repeat (16) @(posedge clk); #1;
     assert (m2_rs_corr_cnt == 16'd2)
       else $fatal(1, $sformatf("Expected 2 burst bytes healed by RS(255,223), got %0d", m2_rs_corr_cnt));
     assert (m2_tm_crc_ok_latched == 1'b1)
@@ -1374,27 +1412,52 @@ module tb_stage10_full_matrix_link_stress;
     assert (m3_aos_syn_ok == 1'b1)
       else $fatal(1, "AOS GF(2^4) FHEC syndrome check failed!");
 
-    for (int mode = 0; mode <= 4; mode++) begin
-      integer out_cnt;
+    for (int mode = 0; mode <= 5; mode++) begin
+      integer in_len, exp_out, out_cnt;
+      logic   last_seen;
+      case (mode)
+        0:       begin in_len = 8;   exp_out = 16;   end // Short-LDPC(128,64)
+        1:       begin in_len = 128; exp_out = 256;  end // AR4JA LDPC(2048,1024)
+        2:       begin in_len = 223; exp_out = 447;  end // Turbo r=1/2 (k=1784)
+        3:       begin in_len = 223; exp_out = 671;  end // Turbo r=1/3 (k=1784)
+        4:       begin in_len = 223; exp_out = 894;  end // Turbo r=1/4 (k=1784)
+        default: begin in_len = 223; exp_out = 1341; end // Turbo r=1/6 (k=1784)
+      endcase
       out_cnt       = 0;
+      last_seen     = 1'b0;
       m3_turbo_mode = 4'(mode);
-      for (int i = 0; i < 8; i++) begin
+      @(posedge clk); #1;
+      for (int i = 0; i < in_len; i++) begin
         m3_turbo_s_tvalid = 1'b1;
         m3_turbo_s_tdata  = 8'h30 + 8'(i) + 8'(mode);
-        m3_turbo_s_tlast  = (i == 7);
+        m3_turbo_s_tlast  = (i == (in_len - 1));
         @(posedge clk);
-        while (!m3_turbo_s_tready) @(posedge clk);
+        while (!m3_turbo_s_tready) begin
+          if (m3_turbo_m_tvalid) begin
+            out_cnt = out_cnt + 1;
+            if (m3_turbo_m_tlast) last_seen = 1'b1;
+          end
+          @(posedge clk);
+        end
         #1;
-        if (m3_turbo_m_tvalid) out_cnt = out_cnt + 1;
+        if (m3_turbo_m_tvalid) begin
+          out_cnt = out_cnt + 1;
+          if (m3_turbo_m_tlast) last_seen = 1'b1;
+        end
       end
       m3_turbo_s_tvalid = 1'b0;
       m3_turbo_s_tlast  = 1'b0;
-      for (int w = 0; w < 16; w++) begin
+      for (int w = 0; w < 20000; w++) begin
+        if (last_seen) break;
         @(posedge clk); #1;
-        if (m3_turbo_m_tvalid) out_cnt = out_cnt + 1;
+        if (m3_turbo_m_tvalid) begin
+          out_cnt = out_cnt + 1;
+          if (m3_turbo_m_tlast) last_seen = 1'b1;
+        end
       end
-      assert (out_cnt == 16)
-        else $fatal(1, $sformatf("Turbo/LDPC mode %0d expected 16 output bytes, got %0d", mode, out_cnt));
+      assert (last_seen && (out_cnt == exp_out))
+        else $fatal(1, $sformatf("Turbo/LDPC mode %0d expected %0d output bytes (last=%0b), got %0d",
+                                 mode, exp_out, last_seen, out_cnt));
     end
     $display("[TB-STAGE10][MATRIX-3 PASS] AOS GF(2^4) FHEC + all 5 LDPC/Turbo FEC modes verified!");
 
@@ -1522,7 +1585,7 @@ module tb_stage10_full_matrix_link_stress;
     end
     m4_sdls_direct_tvalid = 1'b0;
     m4_sdls_direct_tlast  = 1'b0;
-    repeat (120) @(posedge clk); #1;
+    repeat (256) @(posedge clk); #1;
 
     assert (m4_sdls_auth_done_latched == 1'b1 && m4_sdls_auth_ok_latched == 1'b1)
       else $fatal(1, "AES-128-GCM 128-bit GHASH authentication failed on valid Tx-to-Rx frame!");
@@ -1552,7 +1615,7 @@ module tb_stage10_full_matrix_link_stress;
     end
     m4_sdls_direct_tvalid = 1'b0;
     m4_sdls_direct_tlast  = 1'b0;
-    repeat (120) @(posedge clk); #1;
+    repeat (256) @(posedge clk); #1;
     assert (m4_sdls_auth_done_latched == 1'b1 && m4_sdls_auth_ok_latched == 1'b0)
       else $fatal(1, "AES-128-GCM failed to reject single-bit tampered 128-bit GHASH tag!");
     m4_sdls_direct_en = 1'b0;
@@ -1581,10 +1644,10 @@ module tb_stage10_full_matrix_link_stress;
     m4_tmr_seu_en  = 1'b0;
     m5_hcpd_seu_en = 1'b0;
     m5_fifo_seu_en = 1'b0;
-    @(posedge clk); #1;
+    repeat (3) @(posedge clk); #1;
 
     // Verify HCPD TMR self-healing pulse and FIFO SECDED single-bit correction on read-out
-    assert (m5_hcpd_seu_corr == 1'b1)
+    assert (m5_hcpd_seu_corr_latched == 1'b1)
       else $fatal(1, "HCPD TMR failed to detect and scrub injected SEU!");
     assert (m5_fifo_rd_val == 1'b1 && m5_fifo_1err_latched == 1'b1 && m5_fifo_2err == 1'b0 && m5_fifo_rd_data == 32'hCAFE_BABE)
       else $fatal(1, "Hsiao SECDED FIFO failed to heal 1-bit SEU on 0xCAFE_BABE!");

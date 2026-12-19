@@ -1,0 +1,172 @@
+{
+  "scorecard_at_ber_1e5": [
+    {
+      "group": "fec_5",
+      "curve": "BCH_63_56",
+      "reference": "CCSDS Blue Book Bound",
+      "ref_ebn0_1e5_db": 8.2,
+      "rtl_ebn0_1e5_db": 7.971,
+      "delta_db": -0.229
+    },
+    {
+      "group": "phy_12",
+      "curve": "BPSK_Bi-Phi-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.652,
+      "delta_db": 0.062
+    },
+    {
+      "group": "sync_4",
+      "curve": "BPSK_CFO4pct_TAU2",
+      "reference": "RTL BPSK_NRZ-L (0-CFO)",
+      "ref_ebn0_1e5_db": 9.673,
+      "rtl_ebn0_1e5_db": 9.751,
+      "delta_db": 0.078
+    },
+    {
+      "group": "phy_12",
+      "curve": "BPSK_NRZ-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.673,
+      "delta_db": 0.083
+    },
+    {
+      "group": "phy_12",
+      "curve": "BPSK_NRZ-M",
+      "reference": "Diff AWGN Theory",
+      "ref_ebn0_1e5_db": 9.9,
+      "rtl_ebn0_1e5_db": 10.345,
+      "delta_db": 0.445
+    },
+    {
+      "group": "fec_5",
+      "curve": "CONCAT_RS_CONV",
+      "reference": "CCSDS Blue Book Bound",
+      "ref_ebn0_1e5_db": 2.55,
+      "rtl_ebn0_1e5_db": null,
+      "delta_db": null
+    },
+    {
+      "group": "fec_5",
+      "curve": "CONV_K7_VITERBI",
+      "reference": "CCSDS Blue Book Bound",
+      "ref_ebn0_1e5_db": 4.5,
+      "rtl_ebn0_1e5_db": 4.136,
+      "delta_db": -0.364
+    },
+    {
+      "group": "fec_5",
+      "curve": "LDPC_128_64",
+      "reference": "CCSDS Blue Book Bound",
+      "ref_ebn0_1e5_db": 4.7,
+      "rtl_ebn0_1e5_db": 4.98,
+      "delta_db": 0.28
+    },
+    {
+      "group": "phy_12",
+      "curve": "OQPSK_Bi-Phi-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.634,
+      "delta_db": 0.044
+    },
+    {
+      "group": "sync_4",
+      "curve": "OQPSK_CFO4pct_TAU2",
+      "reference": "RTL OQPSK_NRZ-L (0-CFO)",
+      "ref_ebn0_1e5_db": 9.835,
+      "rtl_ebn0_1e5_db": 9.841,
+      "delta_db": 0.006
+    },
+    {
+      "group": "phy_12",
+      "curve": "OQPSK_NRZ-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.835,
+      "delta_db": 0.245
+    },
+    {
+      "group": "phy_12",
+      "curve": "OQPSK_NRZ-M",
+      "reference": "Diff AWGN Theory",
+      "ref_ebn0_1e5_db": 9.9,
+      "rtl_ebn0_1e5_db": 10.233,
+      "delta_db": 0.333
+    },
+    {
+      "group": "phy_12",
+      "curve": "PCM-PM_Bi-Phi-L",
+      "reference": "PCM/PM Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 12.6,
+      "rtl_ebn0_1e5_db": 12.669,
+      "delta_db": 0.069
+    },
+    {
+      "group": "sync_4",
+      "curve": "PCM-PM_CFO4pct_TAU2",
+      "reference": "RTL PCM-PM_NRZ-L (0-CFO)",
+      "ref_ebn0_1e5_db": 12.713,
+      "rtl_ebn0_1e5_db": 12.8,
+      "delta_db": 0.087
+    },
+    {
+      "group": "phy_12",
+      "curve": "PCM-PM_NRZ-L",
+      "reference": "PCM/PM Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 12.6,
+      "rtl_ebn0_1e5_db": 12.713,
+      "delta_db": 0.113
+    },
+    {
+      "group": "phy_12",
+      "curve": "PCM-PM_NRZ-M",
+      "reference": "PCM/PM Diff AWGN Theory",
+      "ref_ebn0_1e5_db": 12.91,
+      "rtl_ebn0_1e5_db": 13.421,
+      "delta_db": 0.511
+    },
+    {
+      "group": "phy_12",
+      "curve": "QPSK_Bi-Phi-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.666,
+      "delta_db": 0.076
+    },
+    {
+      "group": "sync_4",
+      "curve": "QPSK_CFO4pct_TAU2",
+      "reference": "RTL QPSK_NRZ-L (0-CFO)",
+      "ref_ebn0_1e5_db": 9.779,
+      "rtl_ebn0_1e5_db": 9.844,
+      "delta_db": 0.065
+    },
+    {
+      "group": "phy_12",
+      "curve": "QPSK_NRZ-L",
+      "reference": "Coherent AWGN Theory",
+      "ref_ebn0_1e5_db": 9.59,
+      "rtl_ebn0_1e5_db": 9.779,
+      "delta_db": 0.189
+    },
+    {
+      "group": "phy_12",
+      "curve": "QPSK_NRZ-M",
+      "reference": "Diff AWGN Theory",
+      "ref_ebn0_1e5_db": 9.9,
+      "rtl_ebn0_1e5_db": 10.097,
+      "delta_db": 0.197
+    },
+    {
+      "group": "fec_5",
+      "curve": "RS_255_223",
+      "reference": "CCSDS Blue Book Bound",
+      "ref_ebn0_1e5_db": 6.1,
+      "rtl_ebn0_1e5_db": 6.193,
+      "delta_db": 0.093
+    }
+  ]
+}

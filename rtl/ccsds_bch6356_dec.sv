@@ -152,11 +152,13 @@ module ccsds_bch6356_dec
       bch_double_abort_pulse <= 1'b0;
 
       if (cb_start_pulse) begin
-        bit_cnt_q        <= 6'd1;
-        cb_shift_q       <= {63'd0, cb_hard_bit_in};
-        syn_running_q    <= cb_hard_bit_in ? POLY_BCH6356 : 7'h00;
-        odd_wt_running_q <= cb_hard_bit_in;
-        tc_lfsr_q        <= LFSR_INIT_ALL_ONES;
+        bit_cnt_q         <= 6'd1;
+        cb_shift_q        <= {63'd0, cb_hard_bit_in};
+        syn_running_q     <= cb_hard_bit_in ? POLY_BCH6356 : 7'h00;
+        odd_wt_running_q  <= cb_hard_bit_in;
+        tc_lfsr_q         <= LFSR_INIT_ALL_ONES;
+        streaming_bytes_q <= 1'b0;
+        out_byte_idx_q    <= 3'd0;
       end else if (cb_valid_in) begin
         cb_shift_q <= cb_candidate;
         if (bit_cnt_q == 6'd63) begin

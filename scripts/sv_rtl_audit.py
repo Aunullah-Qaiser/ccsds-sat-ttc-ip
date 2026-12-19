@@ -52,6 +52,7 @@ EXPECTED_STRUCT_BITS: Dict[str, int] = {
 SV_RTL_MANIFEST: List[str] = [
     "ccsds_pkg.sv",
     "ccsds_channel_impairment_model.sv",
+    "ccsds_space_flight_channel_model.sv",
     "ccsds_crc_universal.sv",
     "ccsds_lfsr_scrambler.sv",
     "ccsds_cdc_fifo_ecc.sv",
@@ -92,6 +93,7 @@ SV_TB_MANIFEST: List[str] = [
     "tb_stage9_external_ref_check.sv",
     "tb_stage10_full_matrix_link_stress.sv",
     "tb_stage11_top_to_top_rf_link.sv",
+    "tb_stage12_space_channel_loopback.sv",
 ]
 
 
@@ -141,23 +143,25 @@ def audit_packed_structs(pkg_text: str) -> Tuple[Dict[str, int], List[str], List
     return found_widths, errors, warnings
 
 
-def parse_module_ports(clean_text: str) -> Dict[str, Dict[str, Tuple[str, str]]]:
-    mod_ports: Dict[str, Dict[str, Tuple[str, str]]] = {}
+def parse_module_ports(clean_text: str) -> Dict[str, Dict[str, Tuple[str, str, bool]]]:
+    mod_ports: Dict[str, Dict[str, Tuple[str, str, bool]]] = {}
     mod_pat = re.compile(
         r"\bmodule\s+(\w+)\s*(?:import\s+[^;]+;\s*)*(?:#\s*\((.*?)\)\s*)?(?:\((.*?)\))?\s*;",
         re.DOTALL,
     )
     for m in mod_pat.finditer(clean_text):
         mname, _params, ports_str = m.group(1), m.group(2) or "", m.group(3) or ""
-        ports: Dict[str, Tuple[str, str]] = {}
+        ports: Dict[str, Tuple[str, str, bool]] = {}
         for pdecl in ports_str.split(","):
+            has_default = "=" in pdecl
+            pdecl_lhs = pdecl.split("=", 1)[0].strip()
             pm = re.search(
                 r"\b(input|output|inout)\b\s+(?:wire|logic|reg)?\s*(?:signed)?\s*([^;]*?)\b(\w+)\s*$",
-                pdecl.strip(),
+                pdecl_lhs,
                 re.DOTALL,
             )
             if pm:
-                ports[pm.group(3).strip()] = (pm.group(1), pm.group(2).strip())
+                ports[pm.group(3).strip()] = (pm.group(1), pm.group(2).strip(), has_default)
         mod_ports[mname] = ports
     return mod_ports
 
@@ -269,7 +273,7 @@ def audit_symbols_and_struct_fields(rtl_dir: Path, tb_dir: Path) -> List[str]:
 
     def strip_all(text: str) -> str:
         text = strip_sv_comments(text)
-        text = re.sub(r'"[^"]*"', '""', text)
+        text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
         text = re.sub(r"`\w+.*", "", text)
         text = re.sub(r"\(\*.*?\*\)", "", text, flags=re.DOTALL)
         return text
@@ -312,12 +316,14 @@ def audit_symbols_and_struct_fields(rtl_dir: Path, tb_dir: Path) -> List[str]:
         "assert", "assume", "cover", "disable", "wait", "null", "this", "super", "string",
         "event", "void", "const", "var", "ref", "static", "virtual", "interface", "endinterface",
         "modport", "clocking", "endclocking", "priority", "unique", "unique0", "inside",
-        "ccsds_pkg"
+        "ccsds_pkg", "fork", "join", "join_any", "join_none"
     }
 
     all_files = resolve_sv_files(rtl_dir)
     module_names = set()
-    for p in all_files:
+    bsp_dir = rtl_dir.parent / "board_support"
+    extra_v = list(bsp_dir.rglob("*.v")) if bsp_dir.is_dir() else []
+    for p in list(all_files) + extra_v:
         c = strip_all(p.read_text(encoding="utf-8"))
         for m in re.finditer(r"\bmodule\s+(\w+)", c):
             module_names.add(m.group(1))
@@ -350,7 +356,7 @@ def audit_symbols_and_struct_fields(rtl_dir: Path, tb_dir: Path) -> List[str]:
             declared.add(m.group(1))
         for m in re.finditer(r":\s*(\w+)", c):
             declared.add(m.group(1))
-        for m in re.finditer(r"\b(?:parameter|localparam)\b[^;,\)]*?\b(\w+)\s*(?:\[[^\]]*\])?\s*=", c, re.DOTALL):
+        for m in re.finditer(r"\b(?:parameter|localparam)\b[^;,\)]*?\b(\w+)\s*(?:\s*\[[^\]]*\])*\s*=", c, re.DOTALL):
             declared.add(m.group(1))
         for m in re.finditer(r"typedef\s+enum\s+[^\{]+\{(.*?)\}\s*(\w+)\s*;", c, re.DOTALL):
             ebody, ename = m.group(1), m.group(2)
@@ -366,7 +372,7 @@ def audit_symbols_and_struct_fields(rtl_dir: Path, tb_dir: Path) -> List[str]:
                         declared.add(vname)
 
         type_words = ["logic", "wire", "reg", "int", "integer", "genvar", "bit", "byte", "time", "realtime", "real", "string"] + list(struct_members.keys()) + list(pkg_enums)
-        type_regex = r"\b(?:" + "|".join(type_words) + r")\b(?:\s+(?:signed|unsigned))?(?:\s*\[[^\]]+\])*([\s\w,\[\]=':\+\-\*]+?)(?:;|\)|\n)"
+        type_regex = r"\b(?:" + "|".join(type_words) + r")\b(?:\s+(?:signed|unsigned))?(?:\s*\[[^\]]+\])*([\s\w,\[\]=':\+\-\*\{\}]+?)(?:;|\)|\n)"
         for m in re.finditer(type_regex, c):
             for tok in re.findall(r"\b([a-zA-Z_]\w*)\b", m.group(1)):
                 if tok not in sv_keywords:
@@ -400,7 +406,7 @@ def run_audit(rtl_dir: Path) -> Tuple[bool, List[Dict[str, object]]]:
     reports = [audit_sv_file(p) for p in sv_files]
 
     # Rule 5: Cross-module hierarchy elaboration & port-binding check
-    all_mod_ports: Dict[str, Dict[str, Tuple[str, str]]] = {}
+    all_mod_ports: Dict[str, Dict[str, Tuple[str, str, bool]]] = {}
     file_cleans: Dict[str, str] = {}
     for p in sv_files:
         c = strip_sv_comments(p.read_text(encoding="utf-8"))
@@ -428,13 +434,47 @@ def run_audit(rtl_dir: Path) -> Tuple[bool, List[Dict[str, object]]]:
                     errs.append(
                         f"{fname}: Instance '{inst_name}' of '{target_mod}' connects non-existent port '.{pname}'"
                     )
-            missing_in = [p for p, (d, _) in tports.items() if d == "input" and p not in connected]
+            missing_in = [p for p, (d, _, has_def) in tports.items() if d == "input" and not has_def and p not in connected]
             if missing_in:
                 errs.append(
                     f"{fname}: Instance '{inst_name}' of '{target_mod}' leaves input port(s) unconnected: {missing_in}"
                 )
         rep["errors"] = errs
         rep["passed"] = len(errs) == 0 and len(rep["warnings"]) == 0  # type: ignore
+
+    # Rule 6: Cross-module symbol table & packed struct member resolution
+    tb_dir = rtl_dir.parent / "tb"
+    sym_errs = audit_symbols_and_struct_fields(rtl_dir, tb_dir)
+    if sym_errs:
+        by_file = {str(r["file"]): r for r in reports}
+        for se in sym_errs:
+            fname = se.split(":", 1)[0].strip()
+            if fname in by_file:
+                by_file[fname]["errors"].append(se)  # type: ignore
+                by_file[fname]["passed"] = False
+
+    # Rule 7: Unused input port sweep across synthesizable RTL modules
+    by_file_r7 = {str(r["file"]): r for r in reports}
+    for p in sv_files:
+        if not p.name.startswith("ccsds_") or p.name == "ccsds_pkg.sv":
+            continue
+        clean = file_cleans[p.name]
+        for mm in re.finditer(r"\bmodule\s+(\w+)(.*?)\bendmodule\b", clean, re.DOTALL):
+            mname, mfull = mm.group(1), mm.group(0)
+            mports = parse_module_ports(mfull).get(mname, {})
+            hdr_m = re.search(r"\bmodule\s+\w+\b.*?\)\s*;", mfull, re.DOTALL)
+            if not hdr_m:
+                continue
+            body = mfull[hdr_m.end():]
+            unused_in = [
+                pname for pname, (pdir, _, _) in mports.items()
+                if pdir == "input" and not re.search(rf"\b{re.escape(pname)}\b", body)
+            ]
+            if unused_in:
+                by_file_r7[p.name]["errors"].append(  # type: ignore
+                    f"{p.name}: Module '{mname}' has unused input port(s): {unused_in}"
+                )
+                by_file_r7[p.name]["passed"] = False
 
     # Ensure ccsds_pkg.sv is first in report list so struct_widths is at index 0
     reports.sort(key=lambda r: (0 if r["file"] == "ccsds_pkg.sv" else 1, str(r["file"])))
