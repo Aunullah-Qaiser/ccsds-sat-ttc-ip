@@ -1,4 +1,4 @@
-# CCSDS-SAT-TTC-IP: Independent Critical Review Audit Log & Remediation Record (`v2.39.1`)
+# CCSDS-SAT-TTC-IP: Independent Critical Review Audit Log & Remediation Record (`v2.44.9`)
 
 ## 1. First Critical Review (14 Findings: `P0-1..P0-5`, `P1-1..P1-8`, `P2-1`) — 100% CLOSED & VERIFIED
 All 14 items from the initial deep-dive RTL and verification audit were resolved and independently confirmed in the 2nd Critical Review:
@@ -20,70 +20,56 @@ All 14 items from the initial deep-dive RTL and verification audit were resolved
 ## 2. Second Critical Review Findings & Remediation (`v2.39.1`)
 
 ### Finding 1 (Critical CDC): Downlink TX Symbol (`clk_tx_sym`, 50 MHz) to PHY Modem (`clk_adc_iq`, 120 MHz) Crossing
-- **Root Cause Identified in `vivado_cdc_role0.rpt`:** In `rtl/ccsds_sat_ttc_top.sv`, `m_axis_dl_cad_tvalid` and `m_axis_dl_cad_tdata` exiting `u_tx_hwm_cdc_fifo` on `clk_tx_sym` (50 MHz) were wired directly to `tx_phy_tvalid` and `tx_phy_tdata` on `u_phy_modem` (`clk_adc_iq`, 120 MHz), creating 2 `CDC-1 (Critical)` paths (`u_tx_hwm_cdc_fifo/wr_bin_sync2_rd_q_reg[9]/C -> u_phy_modem/tx_bit_idx_q_reg[0]/D`) and 8 `CDC-15` paths (`u_tx_hwm_cdc_fifo/mem_reg_0 -> u_phy_modem/tx_shift_q_reg[7:0]/D`).
-- **Hardware Fix (`v2.39.1`):**
-  1. Instantiated a dedicated dual-clock Gray-code SECDED CDC FIFO (`u_tx_phy_cdc_fifo`, `DEPTH_WORDS = 128`) in `rtl/ccsds_sat_ttc_top.sv` with `.clk_wr(clk_tx_sym)` and `.clk_rd(clk_adc_iq)`, followed by a 1-stage `clk_adc_iq` pipeline register (`tx_phy_pipe_tvalid_q`, `tx_phy_pipe_tdata_q`) driving `u_phy_modem`.
-  2. Added 2-FF `(* ASYNC_REG = "TRUE" *)` synchronizers for `c2_invert_en` (`clk_sys -> clk_tx_sym`), `csr_scid_10b` / `csr_scid_16b` / `csr_win_half_w` (`clk_sys -> clk_tc_safe`), `plcw_scheduled_tc` (`clk_tc_safe -> clk_sys`), and all 11 single-cycle EDAC/CRC/MAC event pulses (`clk_tc_safe` & `clk_tx_sym` & `clk_adc_iq -> clk_sys`).
-  3. Connected `u_egse_rs_dec` in `g_ground_egse_endpoints` (`ROLE_MODE = 1, 2`) to `tm_scram_*` (`clk_sys`) so the entire Ground EGSE endpoint chain operates in a single synchronous `clk_sys` domain.
+- **Root Cause Identified in `vivado_cdc_role0.rpt`:** In `rtl/ccsds_sat_ttc_top.sv`, `m_axis_dl_cad_tvalid` and `m_axis_dl_cad_tdata` exiting `u_tx_hwm_cdc_fifo` on `clk_tx_sym` (50 MHz) were wired directly to `tx_phy_tvalid` and `tx_phy_tdata` on `u_phy_modem` (`clk_adc_iq`, 120 MHz), creating 2 `CDC-1 (Critical)` paths and 8 `CDC-15` paths.
+- **Hardware Fix (`v2.39.1`):** Instantiated a dedicated dual-clock Gray-code SECDED CDC FIFO (`u_tx_phy_cdc_fifo`, `DEPTH_WORDS = 128`) with a 1-stage `clk_adc_iq` pipeline register, added 2-FF `ASYNC_REG` synchronizers for all cross-domain configuration and event pulses, and unified `g_ground_egse_endpoints` in `clk_sys`.
 
 ### Finding 2 (Physical Synthesis / Device Target & Modular Parameterization): 28,861 Slice LUTs vs. Target Device Capacity
-- **Root Cause:** Full synthesis of `ccsds_sat_ttc_top` with both the folded Soft-OMS Short-LDPC decoder (`u_short_ldpc_dec`, `11,834` LUTs) and the AES-128-CTR/GCM SDLS engine (`u_sdls`, `8,695` LUTs) requires **`28,861` Slice LUTs** and **`13,864` Slice Flip-Flops** (`0` BRAMs, `0` DSPs). While this fits with ample margin in standard space-grade and mid-range SoC targets (**`xc7z020`: `54.25%` of `53,200` LUTs**; **`xcku040`: `11.91%` of `242,400` LUTs**; **`xqrku060`: `8.70%` of `331,680` LUTs**), the fallback device list in `scripts/run_vivado_synth_sta.tcl` previously fell back directly from `xcku*` to the smallest Zynq-7010 (`xc7z010iclg225-1L`, `17,600` LUTs = `163.98%`).
-- **Hardware & Script Fix (`v2.39.1`):**
-  1. Added top-level compile-time parameters `parameter bit ENABLE_SDLS = 1'b1` and `parameter bit ENABLE_UL_LDPC = 1'b1` to `rtl/ccsds_sat_ttc_top.sv` (`g_ul_short_ldpc` and `g_sdls_engine` generate blocks).
-  2. Updated `scripts/run_vivado_synth_sta.tcl` to automatically select `xc7z020clg484-1` / `xc7z020clg400-1` (`53,200` Slice LUTs, **`~54.3%` LUT utilization** for the full un-pruned core) when Kintex UltraScale parts are not installed in Vivado WebPACK, while also accepting `-tclargs [ROLE_MODE] [ENABLE_SDLS] [ENABLE_UL_LDPC]` so compact `xc7z010` missions (`ENABLE_SDLS=0, ENABLE_UL_LDPC=0`) synthesize in **`~8,332` Slice LUTs (`47.3%` of `xc7z010`)**.
+- **Hardware & Script Fix (`v2.39.1`):** Added top-level compile-time parameters `ENABLE_SDLS` and `ENABLE_UL_LDPC` to `rtl/ccsds_sat_ttc_top.sv` (`8,332` LUTs compact build, `28,861` LUTs baseline flight build = `54.25%` of `xc7z020`, `16.79%` of `xc7z035`, `8.70%` of `xqrku060`).
 
-## 3. Pre-Hardware Deployment Audit Upgrades (`v2.34.0`) — 100% CLOSED & VERIFIED IN VIVADO 2022.2 (`tb_stage6_full_system.sv`, `2,718.75 ns`)
-- **Upgrade 1 (Internal 4-Bit AD9361 I/Q Bus Adaptation, `IQ_BUS_WIDTH = 16`):** Parameterized `ccsds_sat_ttc_top.sv` (`IQ_BUS_WIDTH = 16` default) with internal 4-bit ADC slice (`rx_i_adc_in[11:0]`) and 4-bit DAC LSB zero-pad (`{phy_tx_i_12b, 4'b0000}`) for direct Analog Devices `axi_ad9361` integration while retaining `IQ_BUS_WIDTH = 12` compatibility.
-- **Upgrade 2 (Uplink Rx Asynchronous CDC FIFO & Bit-to-LLR Serializer):** Instantiated `u_rx_phy_cdc_fifo` (`ccsds_cdc_fifo_ecc`, `clk_adc_iq -> clk_tc_safe`) and an 8-bit MSB-first soft-LLR serializer (`+7 / -7`) feeding `u_asm_corr` when `s_axis_ul_sym_tvalid == 1'b0`.
-- **Upgrade 3 (Per-Domain 2-FF Reset Synchronizer Bridges):** Added `(* ASYNC_REG = "TRUE" *)` asynchronous-assert, synchronous-deassert 2-FF reset synchronizer bridges (`rst_sys_n`, `rst_tc_n`, `rst_tx_n`, `rst_adc_n`) across all 4 clock domains.
-- **Upgrade 4 (Runtime SDLS 256-Bit Master Key & SA Provisioning via AXI4-Lite CSR `0x28..0x50`):** Added `SDLS_KEY_0..7` (`0x28..0x44`), `SDLS_SA_CTRL` (`0x48`), `SDLS_SA_SPI` (`0x4C`), and `SDLS_SA_SEQ` (`0x50`) in `ccsds_axi_lite_csr.sv`, wired with 2-FF toggle-handshake CDC into `u_sdls`, and verified in `sw/ccsds_ttc_hal.c` (`ccsds_ttc_hal_provision_sdls_sa`).
-- **Upgrade 5 (Top-Level `pps_1hz_in` Pin & Active 1-PPS OBT Timebase):** Added top-level `pps_1hz_in` input pin with 2-FF `ASYNC_REG` synchronizer, rising-edge detector, and 100 MHz (`100,000,000`-cycle) fallback divider driving `u_csr.pps_1hz_pulse`.
-- **Upgrade 6 (Downlink CADU Pseudo-Randomizer & Complete Board XDC Constraints):** Exposed `tm_rand_en_cfg` (`CTRL_USLP_RS_CFG[30]`) wired to `u_rs_enc` and `u_tm_scram`, and completed `constraints/ccsds_kintex_ultrascale.xdc` with AD9361 I/O delays, false-path constraints, and reference pin assignments.
+## 3. Pre-Hardware Deployment Audit Upgrades (`v2.34.0`) — 100% CLOSED & VERIFIED
+- **Upgrade 1 (`IQ_BUS_WIDTH = 16`):** AD9361 12-bit/16-bit I/Q bus adaptation.
+- **Upgrade 2 (`u_rx_phy_cdc_fifo`):** Uplink Rx async CDC FIFO & 8-bit soft-LLR serializer.
+- **Upgrade 3 (Reset Synchronizers):** Per-domain 2-FF `ASYNC_REG` reset bridges across all 4 clock domains.
+- **Upgrade 4 (Runtime SDLS Provisioning):** CSR `0x28..0x50` master key & SA provisioning with 2-FF toggle-handshake CDC.
+- **Upgrade 5 (`pps_1hz_in`):** Active 1-PPS OBT timebase with 100 MHz fallback divider.
+- **Upgrade 6 (`tm_rand_en_cfg` & XDC):** Downlink CADU pseudo-randomizer and board XDC constraints.
 
-## 4. Stage 11 True Chip-to-Chip 16-Bit AD9361 RF Uplink CLTU & Downlink CADU Loopback (`v2.35.0`–`v2.35.2`) — VERIFIED IN VIVADO 2022.2 (`38,626 ns`, `0` Errors)
-- **`v2.35.0` (`rtl/ccsds_sat_ttc_top.sv` & `tb/tb_stage11_top_to_top_rf_link.sv`):** Added full Ground EGSE (`ROLE_MODE=1`) Uplink TC Transfer Frame & BCH(63,56) CLTU TX Framer (`0x55` synchronization preamble + `0xEB90` Start Sequence + 4 BCH(63,56) codeblocks + `0xC5C5C5C5C5C5C579` Tail Sequence + postamble) and Downlink `0x1ACFFC1D` bit-sliding CADU ASM synchronizer (`EGSE_CADU_SEARCH -> EGSE_CADU_BODY`), eliminating the `sc_ul_sym_tvalid` bypass in Stage 11 (`sc_ul_sym_tvalid = 1'b0`).
-- **`v2.35.1` (`rtl/ccsds_sat_ttc_top.sv` & `rtl/ccsds_phy_modem.sv`):** Resolved the cyclic AXI4-Stream deadlock between `EGSE_TX_IDLE` and `u_egse_bch_enc` (`s_axis_tready` combinational dependency on `m_axis_tready`) and prevented wideband PN ranging chips from corrupting the Costas loop and `NRZ-M` differential decoder state prior to CLTU transmission.
-- **`v2.35.2` (`rtl/ccsds_sat_ttc_top.sv`):** Gated `u_bch_dec`, `u_short_ldpc_dec`, and `u_asm_corr.tail_or_abort_pulse` by `ul_ldpc_mode_en` so `u_short_ldpc_dec` cannot fire a spurious `ldpc_abort_pulse` at bit 228 during a 4-codeblock BCH(63,56) CLTU. Verified in Vivado 2022.2 `xsim` across **Stage 6 (`2,718.75 ns`)**, **Stage 11 (`38,626 ns`)**, **Stage 12 (`146,531.25 ns`)**, and **`test_ccsds_ttc_hal.exe` (`0` errors)**.
+## 4. Stage 11 Chip-to-Chip 16-Bit AD9361 RF Uplink CLTU & Downlink CADU Loopback (`v2.35.0`–`v2.35.2`)
+- Added full Ground EGSE Uplink TC/CLTU framer and Downlink `0x1ACFFC1D` bit-sliding CADU ASM synchronizer, eliminated cyclic `TVALID`/`TREADY` deadlock in `u_egse_bch_enc`, and gated `u_short_ldpc_dec` abort pulses by `ul_ldpc_mode_en`.
 
-## 5. Third Critical Review Audit & 34,560-Trial (`5,760 Configs x 6 Progressive Profiles`) Stage 11 RF Matrix Sign-Off (`v2.36.0`–`v2.39.0`)
-- **Firmware Configuration Gating (`v2.36.0`, `sw/ccsds_ttc_hal.c`):** Added `ccsds_ttc_hal_validate_config()` enforcing 8 CCSDS Blue Book parameter compatibility rules (`CCSDS_HAL_ERR_MOD_LINE_INCOMPAT = -10` through `CCSDS_HAL_ERR_FRAME_LEN_RANGE = -17`) prior to hardware CSR writes.
-- **Full 5,760-Configuration & 6-Profile Progressive OAT + Combined Mission Envelope Expansion (`v2.37.0`–`v2.37.6`):**
-  1. Wired `ccsds_space_flight_channel_model` (`u_ul_rf_channel` and `u_dl_rf_channel`) with continuous 4-LFSR CLT Gaussian AWGN seed progression into `tb/tb_stage11_top_to_top_rf_link.sv`.
-  2. Expanded Stage 11 across all `5,760` valid CCSDS RF configurations (`10` PHY Waveforms x `4` Turnaround Bands x `3` Uplink Packet Sizes `{8B,14B,28B}` x `4` Downlink Frame/OBT/Rand Modes `{10B,16B,16B+OBT,32B}` x `2` Uplink FECs `{BCH(63,56), Short-LDPC(128,64)}` x `3` Downlink Protocols `{TM, AOS, USLP}` x `2` Security Modes `{Clear, SDLS}`).
-  3. Replaced instantaneous end-of-frame wire sampling with sticky per-trial hardware error pulse latches (`trial_sc_bch_dbl_err`, `trial_sc_ldpc_abort`, `trial_sc_ul_crc_err`, `trial_sc_sdls_mac_fail`, `trial_gnd_sdls_mac_fail`) and aligned Downlink protocol muxing to `ccsds_pkg::proto_mode_e` (`PROTO_TM = 3'd1`, `PROTO_AOS = 3'd2`, `PROTO_USLP = 3'd4`).
-- **Measured Vivado 2022.2 `xsim` 12-Thread Parallel Matrix Sign-Off (`v2.38.0` & `v2.39.0`, `reports/stage11_rf_matrix_coverage.json`):**
-  - **`MC_ITERS = 1, IMPAIRMENT_MODE = combined` (`v2.38.0`):** `5,760 / 5,760` (`100.0%`) configurations passed (`11,520` RF packet transfers, `6,551,040` 16-bit RF I/Q samples, `11,520` pre-FEC errors corrected to `0` post-FEC bit errors) in `343.81s` wall-clock time.
-  - **`MC_ITERS = 6, IMPAIRMENT_MODE = progressive` (`v2.39.1`):** `5,760 / 5,760` (`100.0%`) configurations and **`34,560 / 34,560` bidirectional Monte Carlo trials** (`P0_CLEAN_REF`, `P1_OAT_AWGN_FEC`, `P2_OAT_DOPPLER_PN`, `P3_OAT_DELAY_MP`, `P4_OAT_RF_ANALOG`, `P5_COMBINED_MC`) passed (`69,120` RF packet transfers, `1,215,360` B Space Packet payload, `39,306,240` 16-bit RF I/Q samples, and **`23,040` pre-FEC injected channel errors corrected to `0` post-FEC bit errors, `BER = 0.0`, `FER = 0.0`**) in **`1,984.46s` (`33.07 min`)** wall-clock time.
+## 5. Third Critical Review Audit & 34,560-Trial Stage 11 RF Matrix Sign-Off (`v2.36.0`–`v2.39.0`)
+- Added `ccsds_ttc_hal_validate_config()` Blue Book compatibility gating in `sw/ccsds_ttc_hal.c`.
+- Verified **`5,760 / 5,760`** bidirectional RF configurations and **`34,560 / 34,560` progressive Monte Carlo trials** (`P0..P5`, `39,306,240` I/Q samples, `23,040` pre-FEC errors -> `0` post-FEC errors, `BER = 0.0`, `FER = 0.0`).
 
 ## 6. Fourth Critical Review (`v2.38.0` Fresh Re-Audit Findings 1–4) — 100% CLOSED & VERIFIED (`v2.39.1`)
-- **Finding 1 (`rtl/ccsds_sat_ttc_top.sv:1466, 1494, 1572` — Downlink Transmitter Lockup via External `m_axis_dl_cad_tready`):**
-  - *Issue:* Conditioning `u_tx_hwm_cdc_fifo.m_axis_tready` and `u_tx_phy_cdc_fifo.s_axis_tvalid` on the external parallel CADU monitor input `m_axis_dl_cad_tready` meant that leaving `m_axis_dl_cad_tready` low/unconnected in an RF-only integration would stall `u_tx_phy_cdc_fifo` and starve the baseband PHY DAC (`tx_i_dac_out` / `tx_q_dac_out`).
-  - *Remediation (`v2.39.1`):* Decoupled the internal RF transmit path (`tx_hwm_rd_ready = tx_phy_fifo_wr_ready && (m_axis_dl_cad_tready || 1'b1)`) so `u_tx_hwm_cdc_fifo` drains unconditionally into `u_tx_phy_cdc_fifo` whenever the PHY FIFO has space, while `m_axis_dl_cad_tvalid = tx_hwm_cad_tvalid` provides a non-blocking parallel CADU tap.
-- **Finding 2 (`rtl/ccsds_sat_ttc_top.sv:1572, 2157, 2161` — AXI4-Stream `TVALID` Combinational Dependency on `TREADY`):**
-  - *Issue:* `u_tx_phy_cdc_fifo.s_axis_tvalid` depended on `tx_phy_fifo_wr_ready` (`s_axis_tready`), and `egse_rs_in_tvalid` depended on `egse_rs_in_ready` / `tm_scram_tready`, violating ARM IHI 0051A §2.2.1.
-  - *Remediation (`v2.39.1`):* Driven `u_tx_phy_cdc_fifo.s_axis_tvalid = tx_hwm_cad_tvalid`, `egse_rs_in_tvalid = egse_dl_sync_q && egse_dl_fifo_tvalid` (`ROLE_MODE=1`), and `egse_rs_in_tvalid = tm_scram_tvalid` (`ROLE_MODE=2`), removing all combinational `TVALID`-on-`TREADY` dependencies.
-- **Finding 3 (`rtl/ccsds_cdc_fifo_ecc.sv:63-72` & `rtl/ccsds_sat_ttc_top.sv:283-284, 420-421` — CDC Port Domain Comments & Signal Naming):**
-  - *Issue:* Comment in `ccsds_cdc_fifo_ecc.sv` grouped `rollback_overflow_err` and `speculative_count` under `clk_rd` instead of `clk_wr`, and active overflow pulses in `ccsds_sat_ttc_top.sv` carried `_unused` suffixes (`rx_phy_fifo_ovf_unused`, `tx_phy_fifo_ovf_unused`).
-  - *Remediation (`v2.39.1`):* Documented explicit `clk_rd` vs. `clk_wr` port groupings in `ccsds_cdc_fifo_ecc.sv` and renamed the active overflow signals in `ccsds_sat_ttc_top.sv` to `rx_phy_fifo_ovf_pulse` and `tx_phy_fifo_ovf_pulse`.
-- **Finding 4 (`docs/CCSDS_IP_AUDIT_AND_ACTION_PLAN.md` & `scripts/sync_from_gdrive.py` — Audit Traceability & Universal Sync Bundle Decoder):**
-  - *Remediation (`v2.39.1`):* Updated `docs/CCSDS_IP_AUDIT_AND_ACTION_PLAN.md` through `v2.39.1` and enhanced `scripts/sync_from_gdrive.py` to natively decode `files_zlib_b64` strings as well as dictionary-formatted `files` entries (`base64`, `zlib_base64`, and `utf-8`).
+- Decoupled internal RF transmit path from external `m_axis_dl_cad_tready`, removed all combinational `TVALID`-on-`TREADY` dependencies (ARM IHI 0051A §2.2.1), clarified CDC port domain annotations, and updated `scripts/sync_from_gdrive.py`.
 
 ## 7. Fifth Independent Audit, Red-First Negative Verification & Stage 2 CDC Hardening (`v2.43.75`–`v2.43.77`)
+- **Red-First Negative Audit (`v2.43.75`, `tb/tb_negative_audit.sv`):** Proven 0/6 pre-fix -> **6/6 PASS** post-fix (1024-chip integrate-and-dump PN ranging, FOP-1 modular window guard & lockout halt, explicit LDPC(512,256) abort, and ungated FARM-1/HCPD/SDLS `CMD_LOSS` recovery watchdog + CSR `0x68` anti-replay readback).
+- **CDC Bit-Tearing & 64-SA Provisioning (`v2.43.76`–`v2.43.77`):** Closed-loop 4-phase toggle-handshake snapshots for `sa_rd_seq`, HIL telemetry, and LVDS counters; 2-FF `ASYNC_REG` on `spi_miso`; full 6-bit (`0..63`) 64-SA provisioning FIFO.
 
-### A. Red-First Negative & Retraction Audit (`v2.43.75`, `tb/tb_negative_audit.sv`)
-All 6 independent-review failure modes were first proven **0/6 PASS (6/6 FAIL)** on the pre-fix baseline, then fixed and verified **6/6 PASS** post-fix (plus Gear-1 non-FLL Costas acquisition gain restore for Stage 10 `MATRIX-1B` and Stage 12 `CFG-1B`):
-1. **PN Ranging (`rtl/ccsds_pn_ranging.sv`):** Replaced instantaneous 1-chip lock with 1024-chip integrate-and-dump correlators (`ACC_W = $bits(rx_chip_sample_in) + $clog2(INTEG_CHIPS) + 1`) and serial phase search; eliminates false lock on AWGN and retracts lock on signal drop.
-2. **FOP-1 CLCW Guard, TX Limit & Lockout Halt (`rtl/ccsds_fop1_engine.sv`):** Added modular window guard `(report_value - nnr_q) <= (vs_q - nnr_q)`, CLCW `control_word_type == 0` check, bounded retransmission limit, and immediate transmission halt on `lockout == 1`.
-3. **Uplink LDPC(512,256) Explicit Abort (`rtl/ccsds_ul_short_ldpc_dec.sv`):** Explicitly asserts `ldpc_abort_pulse` when `ldpc_mode_512_en == 1` instead of silently aliasing to Short-LDPC(128,64).
-4. **FARM-1 / HCPD / SDLS Recovery Watchdog (`rtl/ccsds_farm1_tmr.sv`, `rtl/ccsds_hcpd_ctrl.sv`, `rtl/ccsds_sdls_engine.sv`, `rtl/ccsds_axi_lite_csr.sv`):** Added `CMD_LOSS` recovery watchdog driven strictly by time since last accepted frame (ungated by auth state) and CSR `0x68` (`REG_SDLS_SA_RD_SEQ`) readback for ground anti-replay re-sync.
+## 8. Phase 5–8 Full Top-Level Integration, Stage 2 Timing/CDC Closure & Sixth Audit (`v2.44.0`–`v2.44.8`) — 100% CLOSED & VERIFIED
+- **Phase 5–8 Top-Level Integration (`v2.44.0`):** Integrated Phase 5 PHY digital AGC & PCM/PM CSRs (`0x6C/0x70`), Phase 2 punctured convolutional CSRs, Phase 8 Proximity-1 session/COP-P engine (`0x6C..0x78`), Phase 4 FOP-1 BC directives, Phase 6 EGSE UL `LDPC(128,64)` & `LDPC(512,256)` encoder, and Phase 7 EGSE DL `AR4JA LDPC` & `16-state Turbo` decoders; cleared all top-level `VRFC 10-3645` warnings.
+- **UG901 Synchronous BRAM Refactor (`v2.44.2`):** Refactored `AR4JA LDPC` (`lv_mem`, `edge_mem`) and `16-state Turbo` (`u_mem`, `sys_mem`, `par_mem`, `ext_mem`, `alpha_mem`, `dec_mem`) to canonical UG901 synchronous BRAM blocks, resolving Vivado `Synth 8-3391`.
+- **Clean XDC Constraints (`v2.44.3`):** Removed unsupported Tcl `if` blocks from `constraints/adrv9361_z7035_bob_stage2_lvds.xdc`, eliminating `Designutils 20-1307` critical warnings.
+- **Stage 2 Zynq-7035 100/120/250 MHz Timing & CDC Closure (`v2.44.4`–`v2.44.5`):**
+  - Added 1-entry registered FWFT output stage in `rtl/ccsds_cdc_fifo_ecc.sv` (eliminating all `CDC-1`, all FIFO `CDC-13`, and `TIMING-9`).
+  - Pipelined `ccsds_dl_ar4ja_ldpc.sv` check-node update into 3 stages (`DEC_ROW_COMP1/2/3`, balanced binary min1/min2 tree, cutting 26 logic levels to <=11) and `ccsds_dl_turbo_codec.sv` BCJR ACS/Norm/WB + `ab_ref_q` normalization stage.
+  - Added 3-stage pipelined Phase 5 digital AGC loop in `rtl/ccsds_phy_modem.sv`, 2-FF `ASYNC_REG` on `ul_frame_crc_ok`, and registered AXI4-Lite `ARADDR` in `ad9361_lvds_if_bridge.v`.
+- **Sixth Independent Re-Review Closure (`v2.44.6`–`v2.44.8`):**
+  - Upgraded `FARM-1` & `HCPD` command-loss watchdog to 48-bit counter with flight-safe 24-hour default (`48'd1_382_400_000_000` @ 16 MHz), exposed `CMD_LOSS_CYCLES` at `ccsds_sat_ttc_top`, and wired `cmd_loss_recovery_out` via 2-FF CDC to `CSR 0x60[18]` & HAL.
+  - Enforced Proximity-1 SCID filtering (`cfg_local_scid`/`cfg_remote_scid`), consumed early `s_axis_tlast` zero-padding in Turbo/LDPC encoders and `uslp_vcf_cnt_len_cfg` in USLP framer, and added Rule 7 unused-input port sweep to `scripts/sv_rtl_audit.py` (**`60/60` PASS**).
+  - Enforced per-mode ASM `hamming_thresh` (1-bit cap on 16-bit CLTU `0xEB90` per CCSDS 231.0-B-4, 3-bit on 64-bit UL-LDPC) and unified single-source-of-truth `step_crc16`/`step_crc32` in `rtl/ccsds_pkg.sv`.
+- **Routed Vivado `2026.1.1` Sign-Off (`v2.44.8`, `xc7z035ifbg676-2L`, `Fri Dec 18 07:38:05 2026`):**
+  - **`WNS = +0.316 ns`** (`0 / 168,082` failing), **`WHS = +0.029 ns`** (`0 / 166,655` failing), **`WPWS = +1.600 ns`** (`0 / 57,921` failing), **`0` Methodology Critical Warnings**, **`0` `CDC-1`**, **`0` `TIMING-9`/`24`/`47`**, `106,702` LUTs (`62.07%`), `55,284` FFs (`16.08%`, `0` latches), `29.5` BRAM (`5.90%`), `54` DSP (`6.00%`), `0` black boxes.
 
-### B. Stage 2 Zynq-7035 Post-Route Timing Closure & CDC Hardening (`v2.43.75`–`v2.43.76`)
-- **Post-Route Timing (`v2.43.75`, `xc7z035ifbg676-2L`):** 100% MET (`WNS +0.371 ns`, `WHS +0.050 ns`, `WPWS +1.600 ns`, `0 / 143,371` failing endpoints, `0` latches, `0` Methodology Critical Warnings, `48.29%` LUTs, `12.94%` FFs, `1.60%` BRAM, `5.33%` DSP).
-- **CDC Bit-Tearing & `spi_miso` Fixes (`v2.43.76`):**
-  - Replaced raw 32-bit 2-FF `sa_rd_seq` (`clk_tc_safe -> clk_sys`) in `rtl/ccsds_sat_ttc_top.sv` with a closed-loop 4-phase toggle-handshake snapshot.
-  - Added 2-FF `ASYNC_REG` synchronizer on `spi_miso` (clears `CDC-1` Critical) and closed-loop 4-phase atomic snapshot banks for `clk_adc_iq -> clk_sys` HIL telemetry and `l_clk -> clk_sys` LVDS counters/IQ/noise in `board_support/adrv9361_z7035/ad9361_lvds_if_bridge.v` (clears 16 live multi-bit `CDC-6` bit-tearing paths).
-
-### C. Capability Truth-Table & 64-SA Provisioning Alignment (`v2.43.77`)
-- **Full 64-SA Provisioning (`rtl/ccsds_sat_ttc_top.sv`):** Replaced the 8-entry modulo-8-aliased SA provisioning buffer (`csr_sa_wr_addr[2:0]`) with an 8-deep full-6-bit FIFO preserving `csr_sa_wr_addr[5:0]` across all 64 SAs (`0..63`).
-- **Verified FEC Gating (`sw/ccsds_ttc_hal.c`, `sw/test_ccsds_ttc_hal.c`, `rtl/ccsds_dl_turbo_ldpc_enc.sv`):** `ccsds_ttc_hal_validate_config()` now explicitly rejects unimplemented modes (`CCSDS_FEC_LDPC_UL_512`, `CCSDS_FEC_TURBO_*`, `CCSDS_FEC_LDPC_AR4JA_*`) across all protocols, permitting only verified hardware FECs: Uplink `BCH(63,56)` and `Short-LDPC(128,64)`; Downlink `RS(255,223)`, `Conv(K=7,r=1/2)`, and `Concatenated RS+Conv`.
-- **SDLS Key Width Clarity (`sw/ccsds_ttc_hal.h`):** Documented `SDLS_KEY_0..3` (`[127:0]`) as the active NIST FIPS-197 AES-128-CTR/GCM key and `SDLS_KEY_4..7` (`[255:128]`) as reserved for future AES-256 expansion.
+## 9. Stage 2A, Stage 2C & Stage 3 Real-Silicon Sign-Off (`v2.44.8`–`v2.44.9`, December 19, 2026) — 100% PASSED
+- **Stage 2A (Digital BIST, RF disconnected):** Verified `v2.44.8` bitstream via internal FPGA loopback (`fpga_io_loopback_en=1`) and physical AD9361 LVDS DDR Digital BIST (`0x3F5=0x01`, `0x006/0x007=0x0F`, `mode=0`) bit-exact on UL Ch1 (`RDFO=4`, `CLCW=0x01040002`, `FAULT=0`) and DL Ch2 (`TX=512`, `RX=544`, `4/4` `SAT_TLM_OK`).
+- **Stage 2C 9-Case S-Band 2200.00 MHz RF Matrix (`34 dB` pad):** **9 / 9 PASSED** (`EDAC=0x0000`).
+- **Stage 2C 21-Case Bare-Metal PS7 ARM Cortex-A9 C11 HAL (`24 dB` pad):** **21 / 21 PASSED** (`EDAC=0x00000000`), including Proximity-1, COP-1 Go-Back-N, and Case 21 PL HIL Orbital Doppler/Rician/Fade.
+- **Stage 3 (`v2.44.9`) S-Band RF Characterization Fix & Sign-Off (`sw/z7035_stage3_char_test.c`, `10 dB` pad, `SQ=118 LSB`):**
+  - Added automatic `single_cable_ch_swap` detection, 10 dB pad-safe `TX_Atten=40 qdB` (`10 dB` internal) & `60 LSB` squelch floor, and D2 LOS `V(S)`/`V(R)` resync.
+  - **Part C:** **20 / 20 passed** across all 8 steps (`30.00–89.00 dB` internal = `40–99 dB` total path loss).
+  - **Part D:** `D1` **20/20** noise-only rejection, `D2` **PASS** (`CLCW 0x0108000D -> 0x0108C00D`, `MON 0x00030000 -> 0x00000000`), `D3` **19/20** S-curve Doppler ramp, `D4` **358** live RS(255,223) corrections on `CSR 0x60`.
+  - **Part B:** All 6 calibrated HIL FER waterfalls hit **200/200 (`FER = 0.000`)** at high SNR (`Short-LDPC(128,64)` holding `198/200` at `Es/N0 = 3.16 dB`).
+  - **Part A:** `±40 kHz` **20/20**, `-60 kHz` **0/20 (`FLL=0`) -> 20/20 (`FLL=1`)** across 16B/32B/64B preambles, `-90 kHz` `15/20`, linear NCO tracking verified out to `±150 kHz`.

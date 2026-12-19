@@ -1,26 +1,28 @@
-# CCSDS-SAT-TTC-IP (`v2.43.71`)
+# CCSDS-SAT-TTC-IP (`v2.44.9`)
 **Radiation-Mitigated Multi-Protocol Spacecraft Flight (`ROLE_MODE=0`), Hardware Ground EGSE (`ROLE_MODE=1`), and Universal Crosslink/BIST (`ROLE_MODE=2`) TT&C Transceiver IP Core**
 
 [![Standard](https://img.shields.io/badge/IEEE_1800--2017-SystemVerilog-blue.svg)](rtl/ccsds_sat_ttc_top.sv)
 [![Protocols](https://img.shields.io/badge/CCSDS-TM_%7C_TC_%7C_AOS_%7C_Prox1_%7C_USLP-0F766E.svg)](docs/CCSDS_SAT_TTC_IP_Product_User_Guide.pdf)
 [![Security](https://img.shields.io/badge/SDLS-AES--128--CTR_%26_GCM_(GHASH)-047857.svg)](rtl/ccsds_sdls_engine.sv)
-[![Hardware](https://img.shields.io/badge/FPGA-0_BRAM_%7C_0_DSP_%7C_3x_TMR-6D28D9.svg)](docs/ccsds_ttc_ip_engineering_book.pdf)
-[![Timing](https://img.shields.io/badge/Z7035_Stage_2-WNS_%2B0.439ns_%7C_0_Crit_Warn-15803D.svg)](docs/CCSDS_SAT_TTC_IP_v2_43_71_Verification_and_HW_Characterization_Report.pdf)
+[![Audit](https://img.shields.io/badge/RTL_Audit-60%2F60_Pass_%7C_3x_TMR-6D28D9.svg)](scripts/sv_rtl_audit.py)
+[![Timing](https://img.shields.io/badge/Z7035_Stage_2-WNS_%2B0.316ns_%7C_0_Crit_Warn-15803D.svg)](docs/CCSDS_SAT_TTC_IP_v2_44_9_Verification_and_HW_Characterization_Report.pdf)
+[![Silicon](https://img.shields.io/badge/ADRV9361--Z7035-21%2F21_HAL_%7C_Stage_3_PASS-15803D.svg)](docs/CCSDS_SAT_TTC_IP_v2_44_9_Verification_and_HW_Characterization_Report.pdf)
 [![License](https://img.shields.io/badge/License-Apache_2.0-orange.svg)](LICENSE)
 
-`CCSDS-SAT-TTC-IP` (`ccsds_sat_ttc_top`) is a technology-independent, full-duplex digital baseband modem, Forward Error Correction (FEC) codec, multi-protocol data link framer/deframer, closed-loop COP-1/COP-P ARQ engine, wideband regenerative PN ranging correlator, and inline NIST SP 800-38D `AES-128-GCM` cryptographic security core written in pure synthesizable IEEE 1800-2017 SystemVerilog (`47/47` files passing `scripts/sv_rtl_audit.py` with `0` errors and `0` warnings).
+`CCSDS-SAT-TTC-IP` (`ccsds_sat_ttc_top`) is a technology-independent, full-duplex digital baseband modem, Forward Error Correction (FEC) codec, multi-protocol data link framer/deframer, closed-loop COP-1/COP-P ARQ engine, wideband regenerative PN ranging correlator, and inline NIST SP 800-38D `AES-128-GCM` cryptographic security core written in pure synthesizable IEEE 1800-2017 SystemVerilog (`60/60` files passing `scripts/sv_rtl_audit.py` with `0` errors and `0` warnings).
 
-The standalone `ccsds_sat_ttc_top` RTL core requires **0 Block RAMs (`0 RAMB36`)** and **0 DSP slices (`0 DSP48E1/E2`)**—eliminating hard-macro Single-Event Functional Interrupts (SEFIs) in radiation environments—and includes a complete **Vivado 2026.1.1 Block-Design, Post-Route Timing Closure, & JTAG Bring-Up Suite** for the [Analog Devices ADRV9361-Z7035 SOM](https://www.analog.com/en/resources/evaluation-hardware-and-software/evaluation-boards-kits/adrv9361-z7035.html) (`xc7z035ifbg676-2L`) + [ADRV1CRR-BOB](https://www.analog.com/en/resources/evaluation-hardware-and-software/evaluation-boards-kits/adrv1crr-bob.html) breakout carrier.
+The core supports both zero-BRAM/zero-DSP baseline flight profiles (`BCH`/`Short-LDPC(128,64)`/`RS(255,223)`/`Conv K=7`) and full Phase 6–8 high-coding-gain profiles (`UL LDPC(512,256)`, `DL AR4JA LDPC`, `16-state Turbo`, and `Proximity-1 COP-P` with UG901 synchronous BRAM inference), and includes a complete **Vivado 2026.1.1 Block-Design, Post-Route Timing Closure, & JTAG Bring-Up Suite** verified on real [Analog Devices ADRV9361-Z7035 SOM](https://www.analog.com/en/resources/evaluation-hardware-and-software/evaluation-boards-kits/adrv9361-z7035.html) (`xc7z035ifbg676-2L`) + [ADRV1CRR-BOB](https://www.analog.com/en/resources/evaluation-hardware-and-software/evaluation-boards-kits/adrv1crr-bob.html) S-Band RF hardware.
 
 ---
 
-## 1. Documentation & Verification Reports (`v2.43.71`)
+## 1. Documentation & Verification Reports (`v2.44.9`)
 
 | Document | Scope & Contents |
 | :--- | :--- |
-| **[Verification & Hardware Characterization Report (`v2.43.71`)](docs/CCSDS_SAT_TTC_IP_v2_43_71_Verification_and_HW_Characterization_Report.pdf)** | Full `v2.43.71` sign-off: Stage 2 Zynq-7035 post-route timing closure (`WNS +0.439 ns`, `WHS +0.046 ns`, `0` methodology critical warnings), CDC audit, RTL BER benchmark scorecard, Stage 3 AD9361 RF characterization, Stages 1–12 + 2C `xsim` regression, and OOC True-$F_{\max}$. |
-| **[Technical Capabilities & Verification Summary (`v2.43.71`)](docs/CCSDS_SAT_TTC_IP_Capabilities_and_Verification_Summary.pdf)** | Concise executive summary of dual-role architecture (`ROLE_MODE=0/1`), physical-layer & protocol capabilities, ADRV9361-Z7035 RF hardware metrics, RTL BER scorecard, and Zynq-7035 / UltraScale timing & utilization. |
-| **[Volume I — Product Guide & Hardware Integration Manual](docs/CCSDS_SAT_TTC_IP_Product_User_Guide.pdf)** | Module RTL inventory, compile-time generics, 4-clock timing architecture, port signal dictionary, `0x00..0x64` register map, ISO C11 HAL SDK (`sw/ccsds_ttc_hal.h`), S-Band transceiver wiring/BOM, and regression execution guide. |
+| **[Verification & Hardware Characterization Report (`v2.44.9`)](docs/CCSDS_SAT_TTC_IP_v2_44_9_Verification_and_HW_Characterization_Report.pdf)** | Full `v2.44.9` silicon & timing sign-off: Stage 2 Zynq-7035 post-route closure (`WNS +0.316 ns`, `WHS +0.029 ns`, `0` methodology critical warnings, `0` `CDC-1`), Stage 2A LVDS BIST, Stage 2C 9/9 RF Matrix & 21/21 PS7 C11 HAL, Stage 3 `2.20 GHz` RF characterization (`40–99 dB` dynamic range, 6-mode HIL waterfalls), RTL BER scorecard, and OOC True-$F_{\max}$. |
+| **[Technical Capabilities & Verification Summary (`v2.44.9`)](docs/CCSDS_SAT_TTC_IP_Capabilities_and_Verification_Summary.pdf)** | Concise executive summary of dual-role architecture (`ROLE_MODE=0/1`), physical-layer & protocol capabilities (including Phase 6–8 FEC & Prox-1 COP-P), `ADRV9361-Z7035` S-Band silicon results, RTL BER scorecard, and Zynq-7035 / UltraScale timing & utilization. |
+| **[Independent Audit Log & Remediation Record (`v2.44.9`)](docs/CCSDS_IP_AUDIT_AND_ACTION_PLAN.md)** | Complete chronological audit closure record from `v2.34.0` through `v2.44.9` covering all 6 independent review rounds, Phase 5–8 RTL integration, Stage 2 timing/CDC closure, and Stage 2A/2C/3 hardware sign-off. |
+| **[Volume I — Product Guide & Hardware Integration Manual](docs/CCSDS_SAT_TTC_IP_Product_User_Guide.pdf)** | Module RTL inventory, compile-time generics, 4-clock timing architecture, port signal dictionary, AXI4-Lite register map, ISO C11 HAL SDK (`sw/ccsds_ttc_hal.h`), S-Band transceiver wiring/BOM, and regression execution guide. |
 | **[Volume II — Engineering Architecture & Mathematical Monograph](docs/ccsds_ttc_ip_engineering_book.pdf)** | First-principles finite-field proofs ($GF(2^8)$ dual-basis, 16-bit unrolled CRC-16/32), Hsiao $(39,32)$ SECDED, Cycle-0 `FHP` induction proof, Two-Phase `FARM-1`/`SDLS` speculative commit, 17-tap 4-SPS CSD SRRC filter ($\alpha=0.35$), and $600\,\text{km}$ LEO link budgets. |
 
 ![Four-Clock Domain Architecture of ccsds_sat_ttc_top](docs/figures/fig1_top_level_architecture.png)
@@ -32,14 +34,14 @@ The standalone `ccsds_sat_ttc_top` RTL core requires **0 Block RAMs (`0 RAMB36`)
 ## 2. Key Architectural Capabilities
 
 * **Three Compile-Time Synthesizable Personas (`ROLE_MODE` sharing 78.6% of RTL):**
-  * `ROLE_MODE = 0` (**Spacecraft Flight Transceiver**): Uplink `BCH(63,56)` SEC-DED & 4-phase `Short-LDPC(128,64)` Soft-OMS decoders, 3x TMR `FARM-1`, 3x TMR Emergency `HCPD` (`VCID=63`), and downlink dual-basis `RS(255,223)` ($I \in \{1..8\}$, implicit virtual fill $Q$) & 16-state RSC Turbo / AR4JA encoders.
-  * `ROLE_MODE = 1` (**Hardware Ground EGSE Transceiver**): Ground `FOP-1` Go-Back-$N$ command initiator, `TC/CLTU` framer & `BCH(63,56)`/`LDPC(128,64)` encoder, pipelined $t=16$ Berlekamp-Massey/Chien/Forney `RS(255,223)` decoder, 64-state Radix-2 ACS soft Viterbi decoder, and ground `TM/AOS` deframer with live `CLCW` extraction.
+  * `ROLE_MODE = 0` (**Spacecraft Flight Transceiver**): Uplink `BCH(63,56)` SEC-DED & 4-phase `Short-LDPC(128,64)` / `LDPC(512,256)` decoders, 3x TMR `FARM-1` with 48-bit 24-hour flight-safe command-loss watchdog, 3x TMR Emergency `HCPD` (`VCID=63`), `Proximity-1` session/COP-P engine, and downlink dual-basis `RS(255,223)` ($I \in \{1..8\}$, implicit virtual fill $Q$), punctured `Conv(K=7)`, `16-state RSC Turbo`, and `AR4JA LDPC` encoders.
+  * `ROLE_MODE = 1` (**Hardware Ground EGSE Transceiver**): Ground `FOP-1` Go-Back-$N$ command initiator with BC directives, `TC/CLTU` framer & `BCH(63,56)`/`LDPC(128,64)`/`LDPC(512,256)` encoder, pipelined $t=16$ Berlekamp-Massey/Chien/Forney `RS(255,223)` decoder, 64-state Radix-2 ACS soft Viterbi decoder, `AR4JA LDPC` & `16-state Turbo` decoders, and ground `TM/AOS/USLP/Prox-1` deframer with live `CLCW` extraction.
   * `ROLE_MODE = 2` (**Universal Crosslink & On-Orbit BIST**): Elaborates both flight and ground endpoints simultaneously.
-* **Four Isolated Clock Domains & Zero-BRAM/Zero-DSP Core Footprint:**
-  * `clk_adc_iq` (`120 MHz` Baseband RF PHY & PN Ranging), `clk_tc_safe` (`16 MHz` independent telecommand oscillator & emergency `HCPD`), `clk_sys` (`100 MHz` AXI4-Lite CSR, `SDLS`, & packet layer), and `clk_tx_sym` (`50 MHz` high-watermark CADU & inner $K=7$ convolutional codec).
-  * All CDC FIFOs (`rtl/ccsds_cdc_fifo_ecc.sv`) and lookup buffers (`sa_seq_ram`, `info_buf`, `egse_pkt_buf_q`) infer **Distributed LUTRAMs (`RAM64M`)** protected by combinational **Hsiao $(39,32)$ SECDED** with speculative pointer rollback (`u_rx_commit_cdc_fifo`).
+* **Four Isolated Clock Domains & Radiation-Mitigated Memory Fabric:**
+  * `clk_adc_iq` (`120 MHz` Baseband RF PHY, Phase 5 digital AGC, & PN Ranging), `clk_tc_safe` (`16 MHz` independent telecommand oscillator & emergency `HCPD`), `clk_sys` (`100 MHz` AXI4-Lite CSR `0x00..0x78`, `SDLS`, & packet layer), and `clk_tx_sym` (`50 MHz` high-watermark CADU & inner $K=7$ convolutional codec).
+  * All CDC FIFOs (`rtl/ccsds_cdc_fifo_ecc.sv`) use a 1-entry registered FWFT output stage (`0` `CDC-1` paths) with combinational **Hsiao $(39,32)$ SECDED** and speculative pointer rollback (`u_rx_commit_cdc_fifo`).
 * **Zero-Trust Two-Phase `FARM-1` $\leftrightarrow$ `SDLS` Speculative Commit (`CCSDS 355.0-B-2`):**
-  * Prevents unauthenticated spoofed frames from advancing $V(R)$ or triggering `FARM-1` Lockout, while enforcing domain-separated 96-bit `AES-128-GCM` IVs ($\text{IV}_{96} = \{\texttt{16'hCC5D}, \text{SCID}[9:0], \text{VCID}[5:0], \text{Seq}[31:0], \texttt{32'h5344\_4C53}\}$).
+  * Prevents unauthenticated spoofed frames from advancing $V(R)$ or triggering `FARM-1` Lockout, supports full 64-SA provisioning (`0..63`), and enforces domain-separated 96-bit `AES-128-GCM` IVs ($\text{IV}_{96} = \{\texttt{16'hCC5D}, \text{SCID}[9:0], \text{VCID}[5:0], \text{Seq}[31:0], \texttt{32'h5344\_4C53}\}$).
 
 ---
 
@@ -48,10 +50,11 @@ The standalone `ccsds_sat_ttc_top` RTL core requires **0 Block RAMs (`0 RAMB36`)
 The repository provides a staged hardware bring-up workflow targeting the **Xilinx Zynq-7000 `xc7z035ifbg676-2L`** on the Analog Devices `ADRV9361-Z7035` SOM mounted on the `ADRV1CRR-BOB` breakout carrier while keeping `rtl/` 100% device- and vendor-agnostic:
 
 * **Stage 1 (Verified in Z7035 Silicon — In-Fabric Baseband I/Q Loopback):** Instantiates both `ccsds_gnd_egse` (`ROLE_MODE=1` at `0x43C0_0000`) and `ccsds_sc_flight` (`ROLE_MODE=0` at `0x43C2_0000`) inside a Vivado 2026.1.1 Block Design (`system_stage1_loopback.bd`), cross-wiring their 16-bit baseband I/Q buses (`0` bit errors on Uplink `TOP_CMD1!!`, Downlink `SAT_TLM_OK` `RS(255,223)`, and closed-loop `CLCW = 0x01040001`).
-* **Stage 2 (`v2.43.71` Post-Route Sign-Off — Physical AD9361 LVDS DDR + PL HIL + `0x3F5` Digital BIST & S-Band RF Loopback):** Instantiates both transceivers, the PL HIL space channel emulator, and the standalone board-support bridge `board_support/adrv9361_z7035/ad9361_lvds_if_bridge.v` (`0x43C4_0000`) with 7-Series `IBUFDS`/`OBUFDS`, `IDDR`/`ODDR`, automatic 0.5-UI DDR phase alignment, dual-clock elastic sample FIFOs (`clk_adc_iq` $\leftrightarrow$ `ad9361_rx_clk` at `250 MHz`), and a 24-bit AD9361 SPI0 Master (`C11`/`B11`/`A13`/`A12`).
-  * **Post-Route Timing (`v2.43.71`, `xc7z035ifbg676-2L`):** **`WNS = +0.439 ns`** (`0 / 143,354` failing), **`WHS = +0.046 ns`** (`0 / 142,267` failing), **`WPWS = +1.600 ns`** (`0 / 47,127` failing), **`0` Methodology Critical Warnings**, **`0` `TIMING-24`**, **`0` `TIMING-47`**.
-  * **Full Dual-Node + HIL + Bridge Utilization (`xc7z035ifbg676-2L`):** `83,140` Slice LUTs (`48.37%`), `44,559` Slice Registers (`12.96%`, `0` latches), `8` Block RAM tiles (`1.60%`), `48` DSP48E1 slices (`5.33%`).
-* **Stage 3 (Hardware-in-the-Loop S-Band RF Characterization):** Verified on `ADRV9361-Z7035` at `6.00 MSPS` (`1.50 MSym/s`, 200 frames/point): `±120 kHz` asynchronous RFPLL CFO lock (`19–20/20`, >2x LEO S-Band Doppler), all 6 unclipped HIL waveform/FEC modes at `200/200`, `45–89 dB` TX attenuation dynamic range, `20/20` noise-only false-lock rejection, live LOS de-assertion, dynamic S-curve Doppler ramp (`19/20`), and `376` live RS(255,223) symbol corrections on `CSR 0x60`.
+* **Stage 2 (`v2.44.8` Post-Route Sign-Off — Physical AD9361 LVDS DDR + PL HIL + `0x3F5` Digital BIST & S-Band RF Loopback):** Instantiates both full Phase 6–8 transceivers, the PL HIL space channel emulator, and the standalone board-support bridge `board_support/adrv9361_z7035/ad9361_lvds_if_bridge.v` (`0x43C4_0000`) with 7-Series `IBUFDS`/`OBUFDS`, `IDDR`/`ODDR`, automatic 0.5-UI DDR phase alignment, dual-clock elastic sample FIFOs (`clk_adc_iq` $\leftrightarrow$ `ad9361_rx_clk` at `250 MHz`), and a 24-bit AD9361 SPI0 Master (`C11`/`B11`/`A13`/`A12`).
+  * **Post-Route Timing (`v2.44.8`, `xc7z035ifbg676-2L`):** **`WNS = +0.316 ns`** (`0 / 168,082` failing), **`WHS = +0.029 ns`** (`0 / 166,655` failing), **`WPWS = +1.600 ns`** (`0 / 57,921` failing), **`0` Methodology Critical Warnings**, **`0` `CDC-1`**, **`0` `TIMING-9`**, **`0` `TIMING-24`**, **`0` `TIMING-47`**.
+  * **Full Dual-Node + Phase 6–8 + HIL + Bridge Utilization (`xc7z035ifbg676-2L`):** `106,702` Slice LUTs (`62.07%`), `55,284` Slice Registers (`16.08%`, `0` latches), `32,454` Occupied Slices (`59.39%`), `29.5` Block RAM tiles (`5.90%`), `54` DSP48E1 slices (`6.00%`), `0` black boxes.
+  * **Stage 2A & 2C Silicon Verification (`v2.44.8`):** Physical AD9361 LVDS DDR Digital BIST (`0x3F5=0x01`) passed bit-exact on both UL Ch1 and DL Ch2; **Stage 2C 9-Case S-Band 2200.00 MHz RF Matrix** passed **9 / 9 (`EDAC=0x0000`)** at `34 dB` external attenuation; **Stage 2C 21-Case Bare-Metal PS7 ARM Cortex-A9 C11 HAL** passed **21 / 21 (`EDAC=0x00000000`)** at `24 dB` external attenuation (including Proximity-1, COP-1 Go-Back-N, and Case 21 PL HIL Orbital Doppler/Rician/Fade).
+* **Stage 3 (`v2.44.9` Hardware-in-the-Loop S-Band RF Characterization):** Verified on `ADRV9361-Z7035` at `2200.00 MHz`, `6.00 MSPS` (`1.50 MSym/s`, `10 dB` inline pad, `SQ=118 LSB`, `200 frames/pt`): **20/20** across all 8 analog TX attenuation steps (`30–89 dB` internal = `40–99 dB` total path loss), all 6 unclipped HIL waveform/FEC modes at **200/200**, `-60 kHz` CFO flip from `0/20` (`FLL=0`) to `20/20` (`FLL=1`) with linear NCO tracking to `±150 kHz`, `20/20` noise-only false-lock rejection, live LOS de-assertion (`CLCW 0x0108000D -> 0x0108C00D`), dynamic S-curve Doppler ramp (`19/20`), and `358` live RS(255,223) symbol corrections on `CSR 0x60`.
 
 ### 3.1 Running Stage 1 (PL Baseband Loopback) in Vivado 2026.1.1 & XSDB
 
@@ -63,7 +66,7 @@ vivado -mode batch -source scripts/create_z7035_stage1_bd_loopback.tcl
 xsdb scripts/run_z7035_stage1_xsdb_test.tcl
 ```
 
-### 3.2 Building & Running Stage 2 (AD9361 LVDS DDR + PL HIL + BIST / S-Band RF Loopback)
+### 3.2 Building & Running Stage 2 & Stage 3 (AD9361 LVDS DDR + PL HIL + S-Band RF Characterization)
 
 ```powershell
 # 1. One-time Stage 2 Vivado 2026.1.1 project creation (if not already present):
@@ -72,18 +75,24 @@ vivado -mode batch -source scripts/create_z7035_stage2_lvds_bist.tcl
 # 2. Fail-fast Stage 2 synthesis, Explore implementation, timing/CDC/methodology sign-off & bitstream:
 vivado -mode batch -source scripts/update_z7035_stage2_timing_fix.tcl
 
-# 3. Run Stage 2A (AD9361 0x3F5 = 0x01 Digital BIST Loopback):
+# 3. Run Stage 2A (AD9361 0x3F5 = 0x01 Digital BIST Loopback, RF cables disconnected):
 xsdb scripts/run_z7035_stage2_bist_xsdb_test.tcl
 
-# 4. Run Stage 2B (External S-Band 2200.00 MHz SMA Coax RF Loopback, 0x3F5 = 0x00, 20..30 dB inline attenuator):
-xsdb scripts/run_z7035_stage2b_rf_loopback_xsdb_test.tcl
+# 4. Run Stage 2C 9-Case S-Band 2200.00 MHz RF Matrix (J2 TX1A -> 24..34 dB pad -> J1 RX1A):
+xsdb scripts/run_z7035_stage2c_4sps_rf_matrix.tcl
+
+# 5. Run Stage 2C 21-Case Extended Bare-Metal PS7 ARM Cortex-A9 C11 HAL (24 dB inline pad):
+xsdb scripts/run_z7035_stage2c_hal_ps7.tcl
+
+# 6. Run Stage 3 Calibrated Implementation Loss & S-Band RF Characterization (10 dB inline pad):
+xsdb scripts/run_z7035_stage3_char_ps7.tcl
 ```
 
 ---
 
 ## 4. RTL Simulation, BER Benchmarks & 34,560-Trial RF Matrix Verification
 
-### 4.1 Running Verification Stages (`Stages 2..12`) in Vivado `xsim` or `Verilator`
+### 4.1 Running Verification Stages (`Stages 2..12` & Negative Audit) in Vivado `xsim` or `Verilator`
 
 ```powershell
 # Windows PowerShell / CMD with AMD Vivado xsim:
@@ -96,7 +105,7 @@ xsdb scripts/run_z7035_stage2b_rf_loopback_xsdb_test.tcl
 
 ```bash
 # Linux / WSL using Makefile (supports SIM=xsim | verilator | questa | icarus):
-make audit                          # Gate 1: Static IEEE 1800-2017 AST & Hierarchy Audit (47 .sv files)
+make audit                          # Gate 1: Static IEEE 1800-2017 AST & Unused-Port Audit (60 .sv files)
 make lint                           # Gate 2: Verilator Full-Hierarchy Synthesizable RTL Lint
 make hal-test                       # Gate 3: Bare-Metal ISO C11 HAL SDK Unit Test (sw/test_ccsds_ttc_hal.c)
 make sim SIM=verilator STAGE=11     # Gate 4: Cycle-Accurate SystemVerilog Simulation
@@ -113,11 +122,13 @@ make sim SIM=verilator STAGE=11     # Gate 4: Cycle-Accurate SystemVerilog Simul
 
 | Verification Suite | Scope & Impairment Coverage | Measured Result |
 | :--- | :--- | :--- |
-| **Static RTL Audit (`sv_rtl_audit.py`)** | All 47 SystemVerilog RTL & testbench files | **PASS (`47/47`, `0` errors, `0` warnings)** |
-| **`Stages 2–9` & `Stage 2C`** | CRC-16/32, $GF(2^8)$, Hsiao SECDED, 5 protocols, `BCH`/`LDPC`/`RS`/`Viterbi`, 3x TMR `FARM-1`/`HCPD`, AD9361 LVDS bridge, and [`spacepackets-py`](https://github.com/us-irs/spacepackets-py) + [`cryptography`](https://cryptography.io/) NIST `AES-128-CTR/GCM` vectors | **PASS (`100%` bit-exact match)** |
+| **Static RTL Audit (`sv_rtl_audit.py`)** | All 60 SystemVerilog RTL & testbench files (incl. Rule 7 unused-input sweep) | **PASS (`60/60`, `0` errors, `0` warnings)** |
+| **Negative & Retraction Audit (`tb_negative_audit`)** | Red-first verification of PN ranging false-lock, FOP-1 lockout/window guard, LDPC(512,256) & CMD_LOSS watchdog | **PASS (`6/6` post-fix)** |
+| **`Stages 2–9` & `Stage 2C`** | CRC-16/32, $GF(2^8)$, Hsiao SECDED, 5 protocols, `BCH`/`LDPC`/`RS`/`Viterbi`/`Turbo`/`AR4JA`, 3x TMR `FARM-1`/`HCPD`, AD9361 LVDS bridge, and [`spacepackets-py`](https://github.com/us-irs/spacepackets-py) + [`cryptography`](https://cryptography.io/) NIST `AES-128-CTR/GCM` vectors | **PASS (`100%` bit-exact match)** |
 | **RTL BER Benchmark Scorecard (`BER = 1e-5`)** | 11 uncoded PHY waveforms + 4% CFO/`tau=2` sync stress + `Conv(K=7)`, `BCH(63,56)`, `RS(255,223)`, `Concat`, `LDPC(128,64)` | **PASS (BPSK `+0.086 dB`, QPSK `+0.285 dB`, OQPSK `+0.212 dB`, Viterbi `4.367 dB` vs `4.5 dB` CCSDS bound)** |
 | **`Stage 11` 34,560-Trial RF Matrix** | 5,760 valid CCSDS configs $\times$ 6 profiles (`P0..P5`) across `39,306,240` I/Q samples (`23,040` pre-FEC errors) | **PASS (`34,560 / 34,560`, `0` post-FEC errors)** |
 | **`Stage 12` LEO Orbital Pass (`CFG-1..6`)** | 28 Gardner phases ($\tau \in \{0..3\}$), S/X/Ka S-curve Doppler, PN ranging, $-16.5\,\text{dB}$ Rician deep fade + COP-1 recovery, `VCID=63` `HCPD` | **PASS (`0` lost or duplicate packets)** |
+| **`ADRV9361-Z7035` Silicon (`Stage 2A/2C/3`)** | Physical LVDS BIST + `2200.00 MHz` S-Band 9-case RF Matrix + 21-case PS7 C11 HAL + Stage 3 A–D Characterization | **PASS (`9/9` + `21/21`, `20/20` across `40–99 dB` path loss, `6/6` HIL waterfalls)** |
 
 ---
 
@@ -125,27 +136,27 @@ make sim SIM=verilator STAGE=11     # Gate 4: Cycle-Accurate SystemVerilog Simul
 
 ### 5.1 Standalone Core OOC Synthesis & True-$F_{\max}$ (`ROLE_MODE = 0`)
 
-All standalone core memory buffers map to **Distributed LUTRAMs (`RAM64M`)** with Hsiao $(39,32)$ SECDED scrubbing, and all matched filters use multiplier-free Canonical Signed-Digit (CSD) shift-add trees (`0` BRAMs, `0` DSPs):
+Baseline standalone core memory buffers map to **Distributed LUTRAMs (`RAM64M`)** with Hsiao $(39,32)$ SECDED scrubbing, and all matched filters use multiplier-free Canonical Signed-Digit (CSD) shift-add trees (`0` BRAMs, `0` DSPs in the baseline flight profile; optional Phase 6–8 `AR4JA LDPC` and `16-state Turbo` codecs infer canonical UG901 synchronous BRAMs):
 
 | Synthesis Profile (`ROLE_MODE = 0`) | Total LUTs (Logic + LUTRAM) | Slice Flip-Flops | BRAM / DSP | Zynq-7020 (`53.2k` LUT6) | Zynq-7035 (`171.9k` LUT6) | Kintex UltraScale (`XQRKU060`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Full Flight (`SDLS=1, LDPC=1`)** | **28,861** (`27.6k + 1.2k`) | **13,864** | **0 / 0** | `54.25%` | **`16.79%`** | `8.70%` |
+| **Baseline Flight (`SDLS=1, LDPC=1`)** | **28,861** (`27.6k + 1.2k`) | **13,864** | **0 / 0** | `54.25%` | **`16.79%`** | `8.70%` |
 | **BCH + GCM (`SDLS=1, LDPC=0`)** | **16,251** (`15.0k + 1.2k`) | **12,732** | **0 / 0** | `30.55%` | **`9.45%`** | `4.90%` |
 | **Compact (`SDLS=0, LDPC=0`)** | **8,332** (`7.1k + 1.2k`) | **7,161** | **0 / 0** | `15.66%` | **`4.85%`** | `2.51%` |
 
-| Clock Domain | Nominal Target | Zynq-7035 Stage 2 Post-Route (`v2.43.71`) | Slowest-Grade Zynq-7010 (`-1L`) OOC $F_{\max}$ | Kintex UltraScale (`XQRKU060`) OOC $F_{\max}$ |
+| Clock Domain | Nominal Target | Zynq-7035 Stage 2 Post-Route (`v2.44.8`) | Slowest-Grade Zynq-7010 (`-1L`) OOC $F_{\max}$ | Kintex UltraScale (`XQRKU060`) OOC $F_{\max}$ |
 | :--- | :---: | :---: | :---: | :---: |
-| **`ad9361_rx_clk`** (Bridge) | `250.0 MHz` (`4.00 ns`) | **`WNS +0.536 ns / WHS +0.077 ns`** | — (Board Bridge) | — (Board Bridge) |
-| **`clk_sys`** (`clk_out1`) | `100.0 MHz` (`10.0 ns`) | **`WNS +1.172 ns / WHS +0.049 ns`** | **`116.40 MHz`** | **`217.34 MHz`** |
-| **`clk_adc_iq`** (`clk_out4`) | `120.0 MHz` (`8.33 ns`) | **`WNS +0.645 ns / WHS +0.046 ns`** | **`135.41 MHz`** | **`271.74 MHz`** |
-| **`clk_tx_sym`** (`clk_out3`) | `50.0 MHz` (`20.0 ns`) | **`WNS +13.430 ns / WHS +0.109 ns`** | **`169.46 MHz`** | **`232.50 MHz`** |
-| **`clk_tc_safe`** (`clk_out2`) | `16.0 MHz` (`62.5 ns`) | **`WNS +20.287 ns / WHS +0.064 ns`** | **`110.22 MHz`** | **`203.38 MHz`** |
+| **`ad9361_rx_clk`** (Bridge) | `250.0 MHz` (`4.00 ns`) | **`WNS +0.591 ns / WHS +0.083 ns`** | — (Board Bridge) | — (Board Bridge) |
+| **`clk_sys`** (`clk_out1`) | `100.0 MHz` (`10.0 ns`) | **`WNS +0.316 ns / WHS +0.051 ns`** | **`116.40 MHz`** | **`217.34 MHz`** |
+| **`clk_adc_iq`** (`clk_out4`) | `120.0 MHz` (`8.33 ns`) | **`WNS +0.668 ns / WHS +0.030 ns`** | **`135.41 MHz`** | **`271.74 MHz`** |
+| **`clk_tx_sym`** (`clk_out3`) | `50.0 MHz` (`20.0 ns`) | **`WNS +14.265 ns / WHS +0.074 ns`** | **`169.46 MHz`** | **`232.50 MHz`** |
+| **`clk_tc_safe`** (`clk_out2`) | `16.0 MHz` (`62.5 ns`) | **`WNS +34.675 ns / WHS +0.062 ns`** | **`110.22 MHz`** | **`203.38 MHz`** |
 
 ### 5.2 Multi-Vendor Portability & Untested Target Implementation Note
 
 > [!WARNING]
 > **Physical Implementation Across FPGA Vendors:**  
-> While all synthesizable RTL modules (`rtl/*.sv`) are written in vendor-neutral IEEE 1800-2017 SystemVerilog with zero proprietary hard macros (`UNISIM`, BRAM, or DSP primitives), physical synthesis, place-and-route, and static timing closure have only been executed and verified on **AMD/Xilinx 7-Series (`xc7z010`, `xc7z020`, `xc7z035`) and Kintex UltraScale (`xcku040` / `xqrku060`) in Vivado**. Porting to `LUT4` or non-Xilinx toolchains (Microchip Libero/Synplify for RTG4/PolarFire, Intel Quartus, Lattice Radiant, NanoXplore Impulse) requires translating Vivado `.xdc` queries to `.sdc`/`.pdc`, mapping Vivado attributes (`ASYNC_REG`, `ram_style`, `max_fanout`) to vendor equivalents, and verifying `3x TMR` voter preservation and asynchronous-read LUTRAM inference.
+> While all synthesizable RTL modules (`rtl/*.sv`) are written in vendor-neutral IEEE 1800-2017 SystemVerilog with zero proprietary hard macros (`UNISIM`, BRAM, or DSP primitives), physical synthesis, place-and-route, and static timing closure have only been executed and verified on **AMD/Xilinx 7-Series (`xc7z010`, `xc7z020`, `xc7z035`) and Kintex UltraScale (`xcku040` / `xqrku060`) in Vivado**. Porting to `LUT4` or non-Xilinx toolchains (Microchip Libero/Synplify for RTG4/PolarFire, Intel Quartus, Lattice Radiant, NanoXplore Impulse) requires translating Vivado `.xdc` queries to `.sdc`/`.pdc`, mapping Vivado attributes (`ASYNC_REG`, `ram_style`, `max_fanout`) to vendor equivalents, and verifying `3x TMR` voter preservation and synchronous/distributed RAM inference.
 
 ---
 
@@ -163,7 +174,8 @@ ccsds_sat_ttc_ip/
 ├── sw/                                       # Zero-Dependency Bare-Metal ISO C11 HAL SDK & PS7 Tests
 │   ├── ccsds_ttc_hal.h / ccsds_ttc_hal.c     # Register-accurate HAL driver & Blue Book config validator
 │   ├── test_ccsds_ttc_hal.c                  # Host/CI unit test suite for the C11 HAL SDK
-│   └── z7035_stage1_ps7_loopback_test.c      # Bare-metal Zynq-7035 ARM Cortex-A9 loopback test
+│   ├── z7035_stage2b_rf_loopback_test.c      # Bare-metal Zynq-7035 ARM Cortex-A9 21-case RF HAL suite
+│   └── z7035_stage3_char_test.c              # Bare-metal Zynq-7035 Stage 3 S-Band RF characterization suite
 ├── scripts/                                  # Simulation, Synthesis, Vivado 2026.1.1 BD & XSDB JTAG Scripts
 │   ├── apply_stage2_cdc_constraints.tcl      # Scoped Stage 2 CDC & inter-MMCM timing constraints (0 TIMING-24/47)
 │   ├── update_z7035_stage2_timing_fix.tcl    # Fail-fast Stage 2 synth/Explore impl/sign-off report & bitstream flow
@@ -171,13 +183,16 @@ ccsds_sat_ttc_ip/
 │   ├── create_z7035_stage2_lvds_bist.tcl     # Stage 2 Vivado 2026.1.1 Block Design generator
 │   ├── run_z7035_stage1_xsdb_test.tcl        # Stage 1 XSDB JTAG hardware loopback test
 │   ├── run_z7035_stage2_bist_xsdb_test.tcl   # Stage 2A XSDB JTAG AD9361 SPI + LVDS BIST test
-│   ├── run_z7035_stage2b_rf_loopback_xsdb_test.tcl # Stage 2B XSDB JTAG S-Band 2.20 GHz External RF Loopback test
+│   ├── run_z7035_stage2c_4sps_rf_matrix.tcl  # Stage 2C 9-case S-Band 2.20 GHz 4-SPS RF Matrix runner
+│   ├── run_z7035_stage2c_hal_ps7.tcl         # Stage 2C 21-case PS7 ARM Cortex-A9 C11 HAL runner
+│   ├── run_z7035_stage3_char_ps7.tcl         # Stage 3 S-Band RF characterization & implementation-loss runner
 │   ├── run_stage11_matrix_parallel.py        # 12-worker parallel 34,560-trial full-chip RF matrix runner
-│   ├── sv_rtl_audit.py                       # Static IEEE 1800-2017 RTL & testbench auditor (47/47 pass)
+│   ├── sv_rtl_audit.py                       # Static IEEE 1800-2017 RTL & testbench auditor (60/60 pass)
 │   └── sync_from_gdrive.py / .bat            # Local Google Drive synchronization utility
 ├── docs/                                     # Verification Reports, Summary & Two-Volume Publication Suite
-│   ├── CCSDS_SAT_TTC_IP_v2_43_71_Verification_and_HW_Characterization_Report.pdf
+│   ├── CCSDS_SAT_TTC_IP_v2_44_9_Verification_and_HW_Characterization_Report.pdf
 │   ├── CCSDS_SAT_TTC_IP_Capabilities_and_Verification_Summary.pdf
+│   ├── CCSDS_IP_AUDIT_AND_ACTION_PLAN.md
 │   ├── CCSDS_SAT_TTC_IP_Product_User_Guide.pdf
 │   ├── ccsds_ttc_ip_engineering_book.pdf
 │   └── figures/                              # Vector (.pdf) & Raster (.png) architectural block diagrams
@@ -185,6 +200,6 @@ ccsds_sat_ttc_ip/
 │   ├── ccsds_kintex_ultrascale.xdc
 │   ├── adrv9361_z7035_bob_stage1.xdc
 │   └── adrv9361_z7035_bob_stage2_lvds.xdc
-├── tb/                                       # Self-Checking SystemVerilog Testbenches (Stages 2..12 + BER + Bridge)
+├── tb/                                       # Self-Checking SystemVerilog Testbenches (Stages 2..12 + BER + Negative Audit)
 └── reports/                                  # Measured STA, Utilization, BER Scorecard & Matrix JSON/CSV/PNG Reports
 ```
